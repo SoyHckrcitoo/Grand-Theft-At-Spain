@@ -1,0 +1,25 @@
+{
+  "uid": "c9f2a54d84ac4c00a8eaf663076a9b76",
+  "name": "Jason Duval",
+  "author": "Lil Mesh",
+  "source_url": "https://sketchfab.com/3d-models/jason-duval-c9f2a54d84ac4c00a8eaf663076a9b76",
+  "project": "https://github.com/seryi882/sketchfab-downloader-extension",
+  "format": "glb+gltf+osgjs",
+  "geometry_count": 3,
+  "textures_downloaded": 4,
+  "textures_skipped": false,
+  "textures_embedded_in_glb": 1,
+  "files": [
+    "Jason_Duval.glb",
+    "model.gltf",
+    "model.bin",
+    "textures/shaded.png",
+    "textures/shaded.png",
+    "file.osgjs",
+    "model_file.bin",
+    "model_file_wireframe.bin",
+    "textures/texture_roughness.png",
+    "README.txt"
+  ],
+  "note": "Open .glb (textures packed inside when enabled) or model.gltf. See README.txt."
+}
