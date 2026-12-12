@@ -1,0 +1,6 @@
+{
+  "name": "Grand Theft Auto — España",
+  "description": "Videojuego 3D de mundo abierto en tercera persona ambientado en España, comenzando en el centro de Madrid con conducción, tráfico, policía, interiores, misiones e historia original.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
