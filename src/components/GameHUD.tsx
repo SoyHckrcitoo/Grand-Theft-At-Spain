@@ -38,7 +38,7 @@ interface GameHUDProps {
   onStartTaxiJob: () => void;
   onTouchInput: (partial: Partial<TouchInputState>) => void;
   onTouchLookDelta: (dx: number, dy: number) => void;
-  onTouchAction: (action: 'jump' | 'interact' | 'radio' | 'horn' | 'taxi') => void;
+  onTouchAction: (action: 'jump' | 'interact' | 'radio' | 'horn' | 'taxi' | 'attack') => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -347,7 +347,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       <div
         className={`rounded-xl overflow-hidden border-2 border-stone-700 bg-stone-950 shadow-lg ${
           showMobileControls
-            ? 'w-[84px] h-[84px] sm:w-[100px] sm:h-[100px]'
+            ? 'w-[72px] h-[72px] sm:w-[96px] sm:h-[96px]'
             : 'w-[144px] h-[144px] sm:w-[164px] sm:h-[164px]'
         }`}
       >
@@ -368,8 +368,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-20 pointer-events-none flex flex-col justify-between ${
-        showMobileControls ? 'p-2.5 sm:p-3.5' : 'p-4 sm:p-5'
+      onContextMenu={(e) => e.preventDefault()}
+      className={`fixed inset-0 z-20 pointer-events-none select-none flex flex-col justify-between ${
+        showMobileControls ? 'p-2 sm:p-3.5' : 'p-4 sm:p-5'
       }`}
       style={{ fontSize: `${hudScale}rem` }}
     >
@@ -377,21 +378,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {showMobileControls && (
         <div
           data-testid="mobile-look-pad"
+          onContextMenu={(e) => e.preventDefault()}
           onPointerDown={handleLookDown}
           onPointerMove={handleLookMove}
           onPointerUp={handleLookUp}
           onPointerCancel={handleLookUp}
-          className="fixed inset-0 z-0 pointer-events-auto touch-none"
+          className="fixed inset-0 z-0 pointer-events-auto touch-none select-none"
           aria-hidden="true"
         />
       )}
 
       {/* TOP BAR ROW: Left Minimap (in phone mode) + Mission/District + Right Status & Utility Icons */}
-      <div className="relative z-10 flex items-start justify-between gap-3">
+      <div className="relative z-10 flex items-start justify-between gap-2 sm:gap-3">
         {/* Top-Left: Compact Minimap on mobile + Active Mission / Activity / District */}
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
           {showMobileControls && minimapElement}
-          <div className="max-w-[230px] sm:max-w-xs space-y-1.5">
+          <div
+            className={`min-w-0 flex-1 space-y-1 ${
+              showMobileControls ? 'max-w-[205px]' : 'max-w-[230px] sm:max-w-xs space-y-1.5'
+            }`}
+          >
             <div className="bg-stone-950/85 border border-stone-700/80 rounded-lg px-3 py-1.5 sm:px-3.5 sm:py-2">
               <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-stone-400">
                 <span>{formatTimeOfDay(hud.timeOfDay)}</span>
@@ -452,7 +458,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Top-Right: Money, Wanted Stars, Health/Stamina & Utility Actions */}
-        <div className="flex flex-col items-end gap-1.5 sm:gap-2">
+        <div className="flex flex-col items-end gap-1.5 sm:gap-2 shrink-0">
           <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
             <button
               type="button"
@@ -494,7 +500,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <div
             className={`bg-stone-950/85 border border-stone-700/80 rounded-lg ${
-              showMobileControls ? 'px-3 py-1.5 min-w-[152px]' : 'px-4 py-2.5 min-w-[196px]'
+              showMobileControls ? 'px-2.5 py-1.5 min-w-[136px] sm:min-w-[164px]' : 'px-4 py-2.5 min-w-[196px]'
             }`}
           >
             <div className="flex items-baseline justify-between gap-3">
@@ -548,17 +554,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </div>
               </div>
             )}
+
+            {hud.heistAlarmActive && (
+              <div
+                data-testid="heist-alarm-banner"
+                className="mt-1.5 pt-1 border-t border-red-800/70 text-[10px] font-bold tracking-wider text-red-400 text-right uppercase"
+              >
+                ALARMA BANCO ACTIVA
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* TOP-CENTER NOTIFICATION BANNER (clears top HUD bar on compact horizontal phones) */}
-      {hud.notification && (
-        <div
-          className={`fixed left-1/2 -translate-x-1/2 z-20 bg-stone-950/90 border border-amber-500/70 rounded-lg px-3.5 py-1 text-xs sm:text-sm font-medium text-amber-200 whitespace-nowrap max-w-[82vw] truncate ${
-            showMobileControls ? 'top-[94px]' : 'top-4'
-          }`}
-        >
+      {/* TOP-CENTER NOTIFICATION BANNER ON DESKTOP */}
+      {!showMobileControls && hud.notification && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-20 bg-stone-950/90 border border-amber-500/70 rounded-lg px-3.5 py-1 text-xs sm:text-sm font-medium text-amber-200 whitespace-nowrap max-w-[82vw] truncate">
           {hud.notification}
         </div>
       )}
@@ -594,8 +605,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           minimapElement
         )}
 
-        {/* Bottom-Center: Prompt or Vehicle Speedometer & Radio */}
-        <div className="flex flex-col items-center gap-1.5 mb-0.5">
+        {/* Bottom-Center: Mobile Notification, Nearby NPC Reaction Bubble, Prompt, or Vehicle Speedometer & Radio */}
+        <div className="flex flex-col items-center gap-1.5 mb-0.5 max-w-[44vw] sm:max-w-md">
+          {showMobileControls && hud.notification && (
+            <div className="bg-stone-950/90 border border-amber-500/70 rounded-lg px-2.5 py-1 text-[11px] font-medium text-amber-200 text-center max-w-full truncate">
+              {hud.notification}
+            </div>
+          )}
+          {hud.nearbyNpcBubble && (
+            <div
+              data-testid="npc-speech-bubble"
+              className="bg-stone-950/90 border border-stone-700 rounded-xl px-3 py-1.5 text-center shadow-lg"
+            >
+              <div className="flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px]">
+                <span className="font-bold text-amber-300">{hud.nearbyNpcBubble.name}</span>
+                <span className="text-stone-400">· {hud.nearbyNpcBubble.occupation}</span>
+                {hud.nearbyNpcBubble.isFamous && (
+                  <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-semibold">
+                    Famoso
+                  </span>
+                )}
+                <span className="px-1.5 py-0.2 rounded bg-stone-800 text-stone-300 capitalize">
+                  {hud.nearbyNpcBubble.emotion}
+                </span>
+              </div>
+              <div className="text-xs text-stone-100 mt-0.5 leading-snug">
+                “{hud.nearbyNpcBubble.text}”
+              </div>
+            </div>
+          )}
+
           {hud.promptText && (
             <button
               type="button"
@@ -727,7 +766,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </div>
               </>
             ) : (
-              <div className="flex items-end gap-2.5">
+              <div className="flex items-end gap-2">
+                <button
+                  type="button"
+                  data-testid="mobile-attack-btn"
+                  aria-label="Golpear o acción"
+                  onClick={() => onTouchAction('attack')}
+                  className="w-12 h-12 rounded-full bg-red-600/90 active:bg-red-500 border border-red-300/70 text-white font-bold text-[11px] shadow cursor-pointer"
+                >
+                  Golpe
+                </button>
                 <button
                   type="button"
                   data-testid="mobile-sprint-btn"
@@ -748,7 +796,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     setSprintHeld(false);
                     onTouchInput({ sprint: false });
                   }}
-                  className={`w-13 h-13 rounded-full border font-bold text-[11px] shadow flex flex-col items-center justify-center cursor-pointer ${
+                  className={`w-12 h-12 rounded-full border font-bold text-[11px] shadow flex flex-col items-center justify-center cursor-pointer ${
                     sprintHeld
                       ? 'bg-amber-400 border-white text-stone-950'
                       : 'bg-stone-900/90 border-stone-500 text-stone-100'
@@ -762,7 +810,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   data-testid="mobile-jump-btn"
                   aria-label="Saltar"
                   onClick={() => onTouchAction('jump')}
-                  className="w-14 h-14 rounded-full bg-stone-900/90 active:bg-stone-700 border border-stone-500 text-stone-100 font-bold text-xs shadow cursor-pointer"
+                  className="w-13 h-13 rounded-full bg-stone-900/90 active:bg-stone-700 border border-stone-500 text-stone-100 font-bold text-xs shadow cursor-pointer"
                 >
                   Saltar
                 </button>
@@ -771,7 +819,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   data-testid="mobile-interact-btn"
                   aria-label={interactShortLabel}
                   onClick={() => onTouchAction('interact')}
-                  className="w-16 h-16 rounded-full bg-amber-500 active:bg-amber-400 border-2 border-amber-200/80 text-stone-950 font-extrabold text-xs shadow cursor-pointer"
+                  className="w-15 h-15 rounded-full bg-amber-500 active:bg-amber-400 border-2 border-amber-200/80 text-stone-950 font-extrabold text-xs shadow cursor-pointer"
                 >
                   {interactShortLabel}
                 </button>
@@ -780,7 +828,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         ) : (
           <div className="hidden sm:block text-right text-xs text-stone-200 bg-stone-950/75 px-2.5 py-1 rounded">
-            {hud.gamepadConnected ? 'Mando conectado' : 'Arrastra ratón para girar cámara'}
+            {hud.gamepadConnected ? 'Mando conectado' : '[Q] Acción · [E] Interactuar · [T] Móvil'}
           </div>
         )}
       </div>

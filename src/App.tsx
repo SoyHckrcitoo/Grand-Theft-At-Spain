@@ -12,6 +12,23 @@ import { DialogueBox } from './components/DialogueBox';
 import { InteriorShopModal } from './components/InteriorShopModal';
 import { PauseSettingsModal } from './components/PauseSettingsModal';
 import { LandscapeGate } from './components/LandscapeGate';
+import { CutsceneOverlay } from './components/CutsceneOverlay';
+
+function readMobileViewport(): { w: number; h: number; isPhone: boolean } {
+  if (typeof window === 'undefined') return { w: 1440, h: 900, isPhone: false };
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  const isCoarsePointer =
+    typeof window.matchMedia === 'function' &&
+    (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(any-pointer: coarse)').matches);
+  const vv = window.visualViewport;
+  const w = Math.round(vv?.width || window.innerWidth || document.documentElement.clientWidth);
+  const h = Math.round(vv?.height || window.innerHeight || document.documentElement.clientHeight);
+  return {
+    w,
+    h,
+    isPhone: detectMobilePhoneClient(w, h, hasTouch, navigator.userAgent, isCoarsePointer),
+  };
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -23,31 +40,23 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [titleSettingsOpen, setTitleSettingsOpen] = useState(false);
   const [, setDataRev] = useState(0);
-  const [viewport, setViewport] = useState<{ w: number; h: number; isPhone: boolean }>(() => {
-    if (typeof window === 'undefined') return { w: 1440, h: 900, isPhone: false };
-    const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-    return {
-      w: window.innerWidth,
-      h: window.innerHeight,
-      isPhone: detectMobilePhoneClient(window.innerWidth, window.innerHeight, hasTouch, navigator.userAgent),
-    };
-  });
+  const [viewport, setViewport] = useState<{ w: number; h: number; isPhone: boolean }>(() =>
+    readMobileViewport(),
+  );
 
   const requiresLandscape = shouldRequireLandscape(viewport.w, viewport.h, viewport.isPhone);
 
   useEffect(() => {
     const updateViewport = () => {
-      const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const isPhone = detectMobilePhoneClient(w, h, hasTouch, navigator.userAgent);
-      setViewport({ w, h, isPhone });
+      setViewport(readMobileViewport());
     };
     window.addEventListener('resize', updateViewport);
     window.addEventListener('orientationchange', updateViewport);
+    window.visualViewport?.addEventListener('resize', updateViewport);
     return () => {
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('orientationchange', updateViewport);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
     };
   }, []);
 
@@ -61,10 +70,7 @@ export default function App() {
     if (!mount) return;
 
     const initialSettings = loadSettings();
-    const hasTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
-    const isPhone =
-      typeof window !== 'undefined' &&
-      detectMobilePhoneClient(window.innerWidth, window.innerHeight, hasTouch, navigator.userAgent);
+    const { w, h, isPhone } = readMobileViewport();
     if (isPhone && !initialSettings.showMobileControls) {
       initialSettings.showMobileControls = true;
       setSettings({ ...initialSettings });
@@ -80,9 +86,7 @@ export default function App() {
       },
     );
     engineRef.current = engine;
-    engine.setOrientationBlocked(
-      typeof window !== 'undefined' && shouldRequireLandscape(window.innerWidth, window.innerHeight, isPhone),
-    );
+    engine.setOrientationBlocked(shouldRequireLandscape(w, h, isPhone));
 
     // Support ?autostart=1 for instant gameplay boot
     const params = new URLSearchParams(window.location.search);
@@ -124,7 +128,10 @@ export default function App() {
   const effectiveMobileControls = settings.showMobileControls || viewport.isPhone;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-stone-950">
+    <div
+      onContextMenu={(e) => e.preventDefault()}
+      className="relative w-full h-full overflow-hidden bg-stone-950 select-none"
+    >
       {/* Dedicated WebGL Mount Container */}
       <div
         ref={mountRef}
@@ -151,6 +158,14 @@ export default function App() {
           onResume={() => setTitleSettingsOpen(false)}
           onSaveGame={() => {}}
           onReturnTitle={() => setTitleSettingsOpen(false)}
+        />
+      )}
+
+      {/* 3D STORY CUTSCENES */}
+      {hud && phase === 'cutscene' && hud.cutscene && (
+        <CutsceneOverlay
+          cutscene={hud.cutscene}
+          onSkip={() => engine?.skipCutscene()}
         />
       )}
 
@@ -193,6 +208,7 @@ export default function App() {
         <InteriorShopModal
           portal={hud.insideInterior}
           money={hud.money}
+          priceMultiplier={engine?.getReputationPriceMultiplier() ?? 1}
           onBuy={(item) => engine?.buyShopItem(item) ?? { ok: false, message: 'No disponible' }}
           onExitBuilding={() => engine?.exitCurrentInterior()}
           onCloseMenu={() => engine?.setPhase('playing')}

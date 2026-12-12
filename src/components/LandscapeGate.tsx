@@ -32,6 +32,7 @@ export const LandscapeGate: React.FC<LandscapeGateProps> = ({ width, height }) =
       role="dialog"
       aria-modal="true"
       aria-labelledby="landscape-gate-title"
+      onContextMenu={(e) => e.preventDefault()}
       className="fixed inset-0 z-[100] bg-stone-950 text-stone-100 flex flex-col items-center justify-center p-6 text-center select-none pointer-events-auto"
     >
       <div className="max-w-sm w-full rounded-2xl border border-amber-500/40 bg-stone-900/95 p-7 shadow-2xl space-y-5">

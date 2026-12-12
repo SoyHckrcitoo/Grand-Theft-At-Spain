@@ -295,18 +295,19 @@ export const MADRID_BUILDINGS: BuildingDef[] = [
     roofColor: '#343a40',
   },
   {
-    id: 'b_salamanca_2',
-    name: 'Residencial Velázquez',
+    id: 'b_banco_central',
+    name: 'Banco Central de España',
     x: 72,
     z: -25,
     width: 24,
     depth: 22,
-    height: 17,
-    style: 'castizo_balcones',
+    height: 18,
+    style: 'banco_neoclasico',
     district: 'salamanca',
-    facadeColor: '#e2c598',
-    trimColor: '#f8f3ea',
-    roofColor: '#8d4330',
+    facadeColor: '#efe7d6',
+    trimColor: '#c7a45f',
+    roofColor: '#2d3748',
+    signText: 'BANCO CENTRAL DE ESPAÑA',
   },
   {
     id: 'b_plaza_mayor_norte',
@@ -943,6 +944,18 @@ export const INTERIOR_PORTALS: InteriorPortal[] = [
     description: 'Reparación rápida, pintura y preparación de vehículos en Valencia.',
     interiorCenter: { x: -320, y: 0, z: 60 },
   },
+  {
+    id: 'int_banco_central',
+    name: 'Banco Central de España',
+    type: 'banco',
+    region: 'madrid',
+    district: 'salamanca',
+    doorX: 72,
+    doorZ: -12,
+    entryHeading: 0,
+    description: 'Sede financiera de Alcalá con cámara acorazada de alta seguridad.',
+    interiorCenter: { x: -320, y: 0, z: 180 },
+  },
 ];
 
 export const SHOP_CATALOG: Record<InteriorPortal['type'], ShopItem[]> = {
@@ -1071,6 +1084,7 @@ export const SHOP_CATALOG: Record<InteriorPortal['type'], ShopItem[]> = {
       outfitName: 'Sudadera Arena',
     },
   ],
+  banco: [],
 };
 
 export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
@@ -1192,6 +1206,52 @@ export const TRAFFIC_LOOP_VALENCIA: { x: number; z: number }[] = [
 ];
 
 export const STORY_MISSIONS: MissionDef[] = [
+  {
+    id: 'm0_atraco_banco',
+    chapter: 0,
+    title: 'Prólogo: Golpe al Banco Central',
+    giverName: 'Diego "El Chino"',
+    giverNpcId: 'npc_diego',
+    region: 'madrid',
+    district: 'salamanca',
+    summary:
+      'Tú y tu socio Diego asaltáis la cámara acorazada del Banco Central en Madrid antes de huir por Alcalá.',
+    rewardMoney: 2500,
+    rewardMessage:
+      'Diego: "¡Golpe hecho, Mateo! Guárdalo en el piso de Arenal y pásate por Sol cuando baje la presión."',
+    objectives: [
+      {
+        id: 'm0_o1',
+        type: 'steal_vault',
+        description: 'Entra en la cámara acorazada y recoge la bolsa del botín (+2.500 €)',
+        region: 'madrid',
+        targetX: -320,
+        targetZ: 173,
+        radius: 3.4,
+        completed: false,
+      },
+      {
+        id: 'm0_o2',
+        type: 'reach',
+        description: 'Sal del Banco Central hacia el coche de huida en Alcalá',
+        region: 'madrid',
+        targetX: 72,
+        targetZ: -10,
+        radius: 5.0,
+        completed: false,
+      },
+      {
+        id: 'm0_o3',
+        type: 'escape_police',
+        description: 'Despista a la Policía Nacional y llega a tu Piso Franco (Arenal 14)',
+        region: 'madrid',
+        targetX: 25,
+        targetZ: 17,
+        radius: 5.5,
+        completed: false,
+      },
+    ],
+  },
   {
     id: 'm1_encargo_sol',
     chapter: 1,
@@ -1689,3 +1749,134 @@ export const SPAIN_REGIONS: RegionInfo[] = [
     mapY: 67,
   },
 ];
+
+export interface CitizenLifeTemplate {
+  name: string;
+  occupation: string;
+  shirtColor: string;
+  pantsColor: string;
+  activityLabel: string;
+  isFamous?: boolean;
+  fameTitle?: string;
+  phrases: string[];
+}
+
+export const CITIZEN_LIFE_PROFILES: CitizenLifeTemplate[] = [
+  {
+    name: 'Alejandro Rey',
+    occupation: 'Actor de Cine',
+    shirtColor: '#f5f5f4',
+    pantsColor: '#111827',
+    activityLabel: 'Firmando autógrafos por el centro',
+    isFamous: true,
+    fameTitle: 'Estrella de Cine Nacional',
+    phrases: [
+      '¡Ojo con los flashes, amigo! Hoy tengo estreno en Callao.',
+      'La vida bajo los focos cansa, pero Madrid siempre inspira.',
+    ],
+  },
+  {
+    name: 'Sofía Valdés',
+    occupation: 'Presentadora de TV',
+    shirtColor: '#be185d',
+    pantsColor: '#1e293b',
+    activityLabel: 'Preparando un directo informativo',
+    isFamous: true,
+    fameTitle: 'Periodista Muy Conocida',
+    phrases: [
+      'Estamos preparando las noticias de la tarde en directo.',
+      'Si ocurre algo grave en la ciudad, toda España lo verá en minutos.',
+    ],
+  },
+  {
+    name: 'Diego Márquez',
+    occupation: 'Futbolista Profesional',
+    shirtColor: '#1d4ed8',
+    pantsColor: '#0f172a',
+    activityLabel: 'Paseando tras el entrenamiento',
+    isFamous: true,
+    fameTitle: 'Delantero de Primera División',
+    phrases: [
+      'Después del partido solo apetece tomar un café tranquilo.',
+      '¡Eh, crack! Siempre hay que tener reflejos en la calle.',
+    ],
+  },
+  {
+    name: 'Clara Mendoza',
+    occupation: 'Fotógrafa Urbana',
+    shirtColor: '#0f766e',
+    pantsColor: '#27272a',
+    activityLabel: 'Haciendo fotos a los edificios',
+    phrases: [
+      'La luz de esta tarde sobre las fachadas es espectacular.',
+      'Busco historias reales en cada esquina del barrio.',
+    ],
+  },
+  {
+    name: 'Javier Ortega',
+    occupation: 'Abogado Mercantil',
+    shirtColor: '#334155',
+    pantsColor: '#1e293b',
+    activityLabel: 'Revisando llamadas camino al despacho',
+    phrases: [
+      'Llevo tres reuniones seguidas y aún me queda firmar contratos.',
+      'Si alguna vez necesitas defensa legal, ten cuidado con quién te ve.',
+    ],
+  },
+  {
+    name: 'Beatriz Luna',
+    occupation: 'Barista Artesanal',
+    shirtColor: '#b45309',
+    pantsColor: '#292524',
+    activityLabel: 'Descansando entre turnos de cafetería',
+    phrases: [
+      'Acabo de salir de la barra. Nada como aire fresco en la plaza.',
+      'La gente del barrio se entera de todo mientras toma el café.',
+    ],
+  },
+  {
+    name: 'Álvaro Campos',
+    occupation: 'Músico Callejero',
+    shirtColor: '#4338ca',
+    pantsColor: '#18181b',
+    activityLabel: 'Buscando inspiración para una rumba',
+    phrases: [
+      'Hoy me ha salido una melodía brutal sentado en la terraza.',
+      'Pon la radio del coche si quieres sentir el ritmo de España.',
+    ],
+  },
+  {
+    name: 'Nuria Velasco',
+    occupation: 'Arquitecta',
+    shirtColor: '#15803d',
+    pantsColor: '#3f3f46',
+    activityLabel: 'Observando fachadas y balcones',
+    phrases: [
+      'Me encantan los balcones de forja clásicos frente a los paseos modernos.',
+      'La ciudad cambia cada semana, pero los barrios guardan memoria.',
+    ],
+  },
+  {
+    name: 'Hugo Ferrer',
+    occupation: 'Repartidor Express',
+    shirtColor: '#c2410c',
+    pantsColor: '#1f2937',
+    activityLabel: 'Entregando paquetes por la avenida',
+    phrases: [
+      'Entre el tráfico y los semáforos hoy no paro ni un segundo.',
+      'Respeta los pasos de cebra, que nos jugamos el tipo en la calle.',
+    ],
+  },
+  {
+    name: 'Paula Navarro',
+    occupation: 'Estilista de Moda',
+    shirtColor: '#9333ea',
+    pantsColor: '#1e293b',
+    activityLabel: 'Mirando escaparates del centro',
+    phrases: [
+      'Un cambio de chaqueta a tiempo te vuelve irreconocible en la ciudad.',
+      'En las boutiques siempre tenemos estilos nuevos.',
+    ],
+  },
+];
+

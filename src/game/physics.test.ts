@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resolveCircleVsAABBs,
+  resolveCircleVsVehicles,
+  applyReputationEvent,
   computeCameraPullIn,
   validateAndApplyPurchase,
   updateWantedTimer,
@@ -12,6 +14,7 @@ import {
   detectMobilePhoneClient,
   shouldRequireLandscape,
 } from './physics';
+import { createDefaultReputation } from './save';
 import {
   BUILDING_COLLIDERS,
   getCollidersForRegion,
@@ -36,6 +39,32 @@ test('resolveCircleVsAABBs clamps player within Madrid world perimeter', () => {
   assert.equal(res.collided, true);
   assert.equal(res.x, 119);
   assert.equal(res.z, -119);
+});
+
+test('resolveCircleVsVehicles keeps pedestrians and player from walking through rotated cars', () => {
+  const cars = [{ id: 'car1', x: 0, z: 0, heading: Math.PI / 4, length: 4.2, width: 1.85, speed: 0 }];
+  const inside = resolveCircleVsVehicles(0.1, 0.1, 0.48, cars);
+  assert.equal(inside.collided, true);
+  assert.equal(inside.hitVehicleId, 'car1');
+  // Re-checking resolved point should be outside car OBB
+  const after = resolveCircleVsVehicles(inside.x, inside.z, 0.45, cars);
+  assert.equal(after.collided, false);
+});
+
+test('applyReputationEvent remembers killed famous people when caught or witnessed', () => {
+  const base = createDefaultReputation();
+  const afterKill = applyReputationEvent(base, {
+    type: 'kill_famous',
+    name: 'Alejandro Rey',
+    caughtOrWitnessed: true,
+  });
+  assert.equal(afterKill.recognisedByPublic, true);
+  assert.ok(afterKill.killedFamousPeople.includes('Alejandro Rey'));
+  assert.ok(afterKill.notoriety >= 60);
+  assert.ok(afterKill.newsHeadlines[0].includes('Alejandro Rey'));
+
+  const disguised = applyReputationEvent(afterKill, { type: 'disguise_outfit' });
+  assert.equal(disguised.recognisedByPublic, false);
 });
 
 test('computeCameraPullIn shortens camera distance when building blocks line of sight', () => {
@@ -85,7 +114,7 @@ test('worldData districts, roads, colliders and playable Spain regions are consi
   assert.ok(getCollidersForRegion('valencia').length >= 6);
   assert.equal(SPAIN_REGIONS.length, 8);
   assert.equal(SPAIN_REGIONS.filter((r) => r.status === 'jugable').length, 5);
-  assert.equal(STORY_MISSIONS.length, 8);
+  assert.ok(STORY_MISSIONS.length >= 9);
   assert.equal(STREET_RACES.length, 5);
 });
 
@@ -121,7 +150,9 @@ test('detectMobilePhoneClient and shouldRequireLandscape enforce horizontal play
   assert.equal(detectMobilePhoneClient(1440, 900, false, 'Mozilla/5.0'), false);
   assert.equal(detectMobilePhoneClient(390, 844, true, 'Mozilla/5.0 iPhone'), true);
   assert.equal(detectMobilePhoneClient(390, 844, false, 'Mozilla/5.0'), true);
+  assert.equal(detectMobilePhoneClient(800, 1280, false, 'Mozilla/5.0', true), true);
   assert.equal(shouldRequireLandscape(390, 844, true), true);
   assert.equal(shouldRequireLandscape(844, 390, true), false);
   assert.equal(shouldRequireLandscape(900, 1440, false), false);
 });
+

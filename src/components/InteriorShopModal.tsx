@@ -6,6 +6,7 @@ import { SHOP_CATALOG } from '../game/worldData';
 interface InteriorShopModalProps {
   portal: InteriorPortal;
   money: number;
+  priceMultiplier?: number;
   onBuy: (item: ShopItem) => { ok: boolean; message: string };
   onExitBuilding: () => void;
   onCloseMenu: () => void;
@@ -14,6 +15,7 @@ interface InteriorShopModalProps {
 export const InteriorShopModal: React.FC<InteriorShopModalProps> = ({
   portal,
   money,
+  priceMultiplier = 1,
   onBuy,
   onExitBuilding,
   onCloseMenu,
@@ -53,6 +55,24 @@ export const InteriorShopModal: React.FC<InteriorShopModalProps> = ({
         <div className="p-5 space-y-3 max-h-[60vh] overflow-y-auto">
           <p className="text-xs text-stone-300">{portal.description}</p>
 
+          {priceMultiplier > 1.05 && (
+            <div
+              data-testid="shop-reputation-banner"
+              className="px-3.5 py-2 rounded-lg text-xs font-medium border bg-red-950/60 border-red-600/60 text-red-200"
+            >
+              Recargo por búsqueda pública (+20%). Cambia de ropa en una tienda para pasar desapercibido.
+            </div>
+          )}
+
+          {priceMultiplier < 0.95 && (
+            <div
+              data-testid="shop-reputation-banner"
+              className="px-3.5 py-2 rounded-lg text-xs font-medium border bg-emerald-950/60 border-emerald-600/60 text-emerald-200"
+            >
+              Descuento de barrio por buen honor (-15% en artículos).
+            </div>
+          )}
+
           {feedback && (
             <div
               className={`px-3.5 py-2 rounded-lg text-xs font-medium border ${
@@ -66,7 +86,8 @@ export const InteriorShopModal: React.FC<InteriorShopModalProps> = ({
           )}
 
           {items.map((item) => {
-            const canAfford = money >= item.price;
+            const finalPrice = item.price > 0 ? Math.round(item.price * priceMultiplier) : 0;
+            const canAfford = money >= finalPrice;
             return (
               <div
                 key={item.id}
@@ -100,7 +121,7 @@ export const InteriorShopModal: React.FC<InteriorShopModalProps> = ({
                       : 'bg-stone-800 text-stone-500 cursor-not-allowed'
                   }`}
                 >
-                  {item.price === 0 ? 'Usar' : `${item.price} €`}
+                  {finalPrice === 0 ? 'Usar' : `${finalPrice} €`}
                 </button>
               </div>
             );

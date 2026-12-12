@@ -6,8 +6,10 @@ import {
   Compass,
   Flag,
   Mail,
+  Newspaper,
   Package,
   Save,
+  Shield,
   Smartphone,
   X,
 } from 'lucide-react';
@@ -61,7 +63,7 @@ export const PhoneModal: React.FC<PhoneModalProps> = ({
   onSetWeather,
   onSetTime,
 }) => {
-  const [tab, setTab] = useState<'misiones' | 'actividades' | 'mensajes' | 'mochila' | 'entorno'>('misiones');
+  const [tab, setTab] = useState<'misiones' | 'actividades' | 'mensajes' | 'reputacion' | 'mochila' | 'entorno'>('misiones');
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-stone-950/70 p-4 pointer-events-auto">
@@ -90,11 +92,12 @@ export const PhoneModal: React.FC<PhoneModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-5 gap-1 p-2 bg-stone-950 border-b border-stone-800 text-[11px]">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-2 bg-stone-950 border-b border-stone-800 text-[11px]">
           {[
             { id: 'misiones', label: 'Misiones', icon: Compass },
             { id: 'actividades', label: 'Carreras', icon: Flag },
             { id: 'mensajes', label: 'Mensajes', icon: Mail },
+            { id: 'reputacion', label: 'Reputación', icon: Shield },
             { id: 'mochila', label: 'Mochila', icon: Package },
             { id: 'entorno', label: 'Ajustes', icon: Clock },
           ].map((t) => {
@@ -306,6 +309,105 @@ export const PhoneModal: React.FC<PhoneModalProps> = ({
                 <p className="text-xs text-stone-200 leading-relaxed">{msg.text}</p>
               </div>
             ))}
+
+          {tab === 'reputacion' && (
+            <div data-testid="phone-reputation-panel" className="space-y-3">
+              <div className="p-3.5 rounded-xl bg-stone-950/80 border border-stone-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-stone-400">Estado en {REGION_LABELS[currentRegion]}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                      save.reputation.recognisedByPublic
+                        ? 'bg-red-950/80 border border-red-500/60 text-red-300'
+                        : save.reputation.honor >= 30
+                        ? 'bg-emerald-950/80 border border-emerald-500/60 text-emerald-300'
+                        : 'bg-stone-800 text-stone-200'
+                    }`}
+                  >
+                    {save.reputation.recognisedByPublic
+                      ? 'Reconocido (+20% tiendas)'
+                      : save.reputation.honor >= 30
+                      ? 'Respetado (-15% tiendas)'
+                      : 'Anónimo'}
+                  </span>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className="text-stone-300">Honor</span>
+                    <span className="font-mono-num font-bold text-amber-400">{save.reputation.honor}</span>
+                  </div>
+                  <div className="h-2 rounded bg-stone-800 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${Math.max(0, Math.min(100, ((save.reputation.honor + 100) / 200) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className="text-stone-300">Notoriedad pública</span>
+                    <span className="font-mono-num font-bold text-red-400">{save.reputation.notoriety}/100</span>
+                  </div>
+                  <div className="h-2 rounded bg-stone-800 overflow-hidden">
+                    <div
+                      className="h-full bg-red-500"
+                      style={{ width: `${Math.max(0, Math.min(100, save.reputation.notoriety))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-center text-xs">
+                  <div className="p-2 rounded-lg bg-stone-900 border border-stone-800">
+                    <div className="text-stone-400 text-[10px]">Prólogo Banco</div>
+                    <div className="font-semibold text-stone-100 capitalize mt-0.5">{save.reputation.bankHeistOutcome}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-stone-900 border border-stone-800">
+                    <div className="text-stone-400 text-[10px]">Delitos</div>
+                    <div className="font-mono-num font-bold text-red-300 mt-0.5">{save.reputation.crimesCommitted}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-stone-900 border border-stone-800">
+                    <div className="text-stone-400 text-[10px]">Buenas obras</div>
+                    <div className="font-mono-num font-bold text-emerald-300 mt-0.5">{save.reputation.goodDeeds}</div>
+                  </div>
+                </div>
+              </div>
+
+              {save.reputation.killedFamousPeople.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-red-950/35 border border-red-700/50 space-y-1.5">
+                  <div className="text-xs font-bold text-red-300">Celebridades afectadas en tu historial</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {save.reputation.killedFamousPeople.map((person) => (
+                      <span key={person} className="px-2 py-0.5 rounded bg-red-900/60 text-xs text-red-100">
+                        {person}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-3.5 rounded-xl bg-stone-950/80 border border-stone-800 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
+                  <Newspaper className="w-3.5 h-3.5" />
+                  <span>Diario de España · Titulares recientes</span>
+                </div>
+                {save.reputation.newsHeadlines.length === 0 ? (
+                  <p className="text-xs text-stone-400">
+                    Sin titulares sobre ti por ahora. Tus acciones en la calle escribirán la prensa.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {save.reputation.newsHeadlines.map((headline, idx) => (
+                      <div key={idx} className="text-xs text-stone-200 border-l-2 border-amber-500/70 pl-2.5 py-0.5">
+                        {headline}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {tab === 'mochila' && (
             <div className="space-y-3">

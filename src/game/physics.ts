@@ -1,10 +1,28 @@
-import { AABB2D, ShopItem } from '../types/game';
+import { AABB2D, PlayerReputation, ShopItem } from '../types/game';
 import { WORLD_HALF_EXTENT } from './worldData';
 
 export interface CircleResolveResult {
   x: number;
   z: number;
   collided: boolean;
+}
+
+export interface VehicleOBB {
+  id: string;
+  x: number;
+  z: number;
+  heading: number;
+  length: number;
+  width: number;
+  speed?: number;
+}
+
+export interface VehicleCollisionResult {
+  x: number;
+  z: number;
+  collided: boolean;
+  hitVehicleId: string | null;
+  hitSpeedAbs: number;
 }
 
 /**
@@ -22,7 +40,6 @@ export function resolveCircleVsAABBs(
   let rz = z;
   let collided = false;
 
-  // World perimeter clamp
   const maxCoord = worldLimit - radius;
   if (rx < -maxCoord) {
     rx = -maxCoord;
@@ -56,7 +73,6 @@ export function resolveCircleVsAABBs(
         rx += (dx / dist) * overlap;
         rz += (dz / dist) * overlap;
       } else {
-        // Center is inside AABB: push out along shallowest axis
         const penLeft = Math.abs(rx - b.minX);
         const penRight = Math.abs(b.maxX - rx);
         const penTop = Math.abs(rz - b.minZ);
@@ -74,8 +90,179 @@ export function resolveCircleVsAABBs(
 }
 
 /**
+ * Resolves a 2D circle (pedestrian, NPC, or player on foot) against oriented vehicle boxes
+ * so people NEVER walk or phase through parked or moving vehicles.
+ */
+export function resolveCircleVsVehicles(
+  x: number,
+  z: number,
+  radius: number,
+  vehicles: readonly VehicleOBB[],
+  ignoreVehicleId?: string,
+): VehicleCollisionResult {
+  let rx = x;
+  let rz = z;
+  let collided = false;
+  let hitVehicleId: string | null = null;
+  let hitSpeedAbs = 0;
+
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (ignoreVehicleId && v.id === ignoreVehicleId) continue;
+
+    const hl = v.length * 0.5;
+    const hw = v.width * 0.5;
+    const dx = rx - v.x;
+    const dz = rz - v.z;
+
+    const maxR = Math.hypot(hl, hw) + radius + 0.05;
+    if (dx * dx + dz * dz > maxR * maxR) continue;
+
+    const fx = Math.sin(v.heading);
+    const fz = Math.cos(v.heading);
+    const ux = Math.cos(v.heading);
+    const uz = -Math.sin(v.heading);
+
+    const localX = dx * ux + dz * uz;
+    const localZ = dx * fx + dz * fz;
+
+    const clampedX = Math.max(-hw, Math.min(localX, hw));
+    const clampedZ = Math.max(-hl, Math.min(localZ, hl));
+
+    const ox = localX - clampedX;
+    const oz = localZ - clampedZ;
+    const distSq = ox * ox + oz * oz;
+
+    if (distSq < radius * radius) {
+      collided = true;
+      hitVehicleId = v.id;
+      hitSpeedAbs = Math.max(hitSpeedAbs, Math.abs(v.speed ?? 0));
+
+      let pushLocalX = 0;
+      let pushLocalZ = 0;
+
+      if (distSq > 1e-8) {
+        const dist = Math.sqrt(distSq);
+        const overlap = radius - dist;
+        pushLocalX = (ox / dist) * overlap;
+        pushLocalZ = (oz / dist) * overlap;
+      } else {
+        const penX = hw - Math.abs(localX);
+        const penZ = hl - Math.abs(localZ);
+        if (penX < penZ) {
+          pushLocalX = (localX >= 0 ? 1 : -1) * (penX + radius);
+        } else {
+          pushLocalZ = (localZ >= 0 ? 1 : -1) * (penZ + radius);
+        }
+      }
+
+      rx += pushLocalX * ux + pushLocalZ * fx;
+      rz += pushLocalX * uz + pushLocalZ * fz;
+    }
+  }
+
+  return { x: rx, z: rz, collided, hitVehicleId, hitSpeedAbs };
+}
+
+export type ReputationEvent =
+  | { type: 'bank_heist_clean' }
+  | { type: 'bank_heist_spotted' }
+  | { type: 'kill_citizen'; witnessed: boolean }
+  | { type: 'kill_famous'; name: string; caughtOrWitnessed: boolean }
+  | { type: 'good_deed'; label?: string }
+  | { type: 'arrested' }
+  | { type: 'disguise_outfit' };
+
+/**
+ * Updates Mateo's persistent public reputation, honor, notoriety, and city memory
+ * based on player choices and whether witnesses/police identified him.
+ */
+export function applyReputationEvent(
+  rep: PlayerReputation,
+  event: ReputationEvent,
+): PlayerReputation {
+  const next: PlayerReputation = {
+    ...rep,
+    killedFamousPeople: [...rep.killedFamousPeople],
+    newsHeadlines: [...rep.newsHeadlines],
+  };
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+  switch (event.type) {
+    case 'bank_heist_clean': {
+      next.bankHeistOutcome = 'limpio';
+      next.notoriety = clamp(next.notoriety + 22, 0, 100);
+      next.honor = clamp(next.honor - 10, -100, 100);
+      next.crimesCommitted += 1;
+      next.newsHeadlines.unshift('ASALTO LIMPIO AL BANCO CENTRAL: Sin pistas firmes sobre el autor.');
+      break;
+    }
+    case 'bank_heist_spotted': {
+      next.bankHeistOutcome = 'buscado';
+      next.notoriety = clamp(next.notoriety + 45, 0, 100);
+      next.honor = clamp(next.honor - 25, -100, 100);
+      next.recognisedByPublic = true;
+      next.crimesCommitted += 1;
+      next.newsHeadlines.unshift('ROBO EN SOL: Las cámaras graban a Mateo Reyes huyendo del Banco.');
+      break;
+    }
+    case 'kill_citizen': {
+      next.crimesCommitted += 1;
+      next.honor = clamp(next.honor - 18, -100, 100);
+      if (event.witnessed) {
+        next.notoriety = clamp(next.notoriety + 18, 0, 100);
+        next.recognisedByPublic = true;
+        next.newsHeadlines.unshift('ALERTA VECINAL: Testigos denuncian agresión grave en vía pública.');
+      }
+      break;
+    }
+    case 'kill_famous': {
+      next.crimesCommitted += 1;
+      next.honor = clamp(next.honor - 45, -100, 100);
+      if (event.caughtOrWitnessed) {
+        if (!next.killedFamousPeople.includes(event.name)) {
+          next.killedFamousPeople.push(event.name);
+        }
+        next.notoriety = clamp(next.notoriety + 55, 0, 100);
+        next.recognisedByPublic = true;
+        next.newsHeadlines.unshift(
+          `ÚLTIMA HORA: Toda España busca a Mateo Reyes por el ataque a ${event.name}.`,
+        );
+      } else {
+        next.notoriety = clamp(next.notoriety + 12, 0, 100);
+      }
+      break;
+    }
+    case 'good_deed': {
+      next.goodDeeds += 1;
+      next.honor = clamp(next.honor + 12, -100, 100);
+      next.notoriety = clamp(next.notoriety - 6, 0, 100);
+      if (event.label) {
+        next.newsHeadlines.unshift(event.label);
+      }
+      break;
+    }
+    case 'arrested': {
+      if (next.bankHeistOutcome === 'pendiente') {
+        next.bankHeistOutcome = 'capturado';
+      }
+      next.notoriety = clamp(next.notoriety + 10, 0, 100);
+      next.recognisedByPublic = true;
+      break;
+    }
+    case 'disguise_outfit': {
+      next.recognisedByPublic = false;
+      next.notoriety = clamp(next.notoriety - 18, 0, 100);
+      break;
+    }
+  }
+
+  next.newsHeadlines = next.newsHeadlines.slice(0, 8);
+  return next;
+}
+
+/**
  * Ray-vs-AABB distance check in 2D/3D horizontal plane for third-person camera wall pull-in.
- * Returns normalized t in [0, 1] along segment from origin to desired camera position.
  */
 export function computeCameraPullIn(
   ox: number,
@@ -102,7 +289,6 @@ export function computeCameraPullIn(
     let tmin = 0;
     let tmax = 1;
 
-    // X slab
     if (Math.abs(dx) < 1e-6) {
       if (ox < bMinX || ox > bMaxX) continue;
     } else {
@@ -115,7 +301,6 @@ export function computeCameraPullIn(
       if (tmin > tmax) continue;
     }
 
-    // Y slab (0 to building height)
     if (Math.abs(dy) < 1e-6) {
       if (oy < 0 || oy > b.height) continue;
     } else {
@@ -128,7 +313,6 @@ export function computeCameraPullIn(
       if (tmin > tmax) continue;
     }
 
-    // Z slab
     if (Math.abs(dz) < 1e-6) {
       if (oz < bMinZ || oz > bMaxZ) continue;
     } else {
@@ -204,14 +388,10 @@ export function getDayPhaseLabel(hourFloat: number): string {
 
 export type TrafficLightPhase = 'verde' | 'ambar' | 'rojo';
 
-/**
- * Deterministic 14-second traffic light cycle for intersections.
- * axis: 'ns' (North-South) or 'ew' (East-West) so opposing roads alternate cleanly.
- */
 export function getTrafficLightPhase(elapsedSec: number, axis: 'ns' | 'ew'): TrafficLightPhase {
   const cycle = 14;
   const t = ((elapsedSec % cycle) + cycle) % cycle;
-  const half = cycle / 2; // 7s per direction
+  const half = cycle / 2;
 
   if (axis === 'ns') {
     if (t < 5.2) return 'verde';
@@ -243,10 +423,11 @@ export function detectMobilePhoneClient(
   height: number,
   hasTouch: boolean,
   userAgent = '',
+  isCoarsePointer = false,
 ): boolean {
   const mobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(userAgent);
   const shortestSide = Math.min(width, height);
-  return mobileUa || (hasTouch && shortestSide <= 900) || shortestSide <= 560;
+  return mobileUa || isCoarsePointer || (hasTouch && shortestSide <= 1024) || shortestSide <= 600;
 }
 
 /**

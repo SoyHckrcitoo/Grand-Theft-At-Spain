@@ -1,4 +1,4 @@
-import { GameSettings, MissionProgress, SaveData } from '../types/game';
+import { GameSettings, MissionProgress, PlayerReputation, SaveData } from '../types/game';
 import { STORY_MISSIONS } from './worldData';
 
 const SAVE_KEY = 'gta_espana_save_v1';
@@ -17,12 +17,27 @@ export const DEFAULT_SETTINGS: GameSettings = {
   invertY: false,
 };
 
+export function createDefaultReputation(): PlayerReputation {
+  return {
+    honor: 0,
+    notoriety: 10,
+    recognisedByPublic: false,
+    killedFamousPeople: [],
+    newsHeadlines: [
+      'MADRID HOY: Seguridad reforzada en el Banco Central de Alcalá.',
+    ],
+    crimesCommitted: 0,
+    goodDeeds: 0,
+    bankHeistOutcome: 'pendiente',
+  };
+}
+
 export function createInitialMissionMap(): Record<string, MissionProgress> {
   const map: Record<string, MissionProgress> = {};
   for (const m of STORY_MISSIONS) {
     map[m.id] = {
       missionId: m.id,
-      status: m.prerequisiteMissionId ? 'locked' : 'available',
+      status: m.id === 'm0_atraco_banco' ? 'active' : m.prerequisiteMissionId ? 'locked' : 'available',
       currentObjectiveIndex: 0,
       completedObjectiveIds: [],
     };
@@ -32,9 +47,10 @@ export function createInitialMissionMap(): Record<string, MissionProgress> {
 
 export function createDefaultSaveData(): SaveData {
   return {
-    version: 2,
+    version: 3,
     timestamp: new Date().toISOString(),
     currentRegion: 'madrid',
+    prologueCompleted: false,
     player: {
       x: 0,
       z: -6,
@@ -45,12 +61,13 @@ export function createDefaultSaveData(): SaveData {
       outfitColor: '#d97706',
       outfitName: 'Sudadera Arena',
     },
+    reputation: createDefaultReputation(),
     timeOfDay: 15.2,
     weather: 'despejado',
     discoveredDistricts: ['puerta_del_sol'],
     collectedIds: [],
     missions: createInitialMissionMap(),
-    activeMissionId: null,
+    activeMissionId: 'm0_atraco_banco',
     inventory: [
       { id: 'item_cafe', name: 'Café con Leche', quantity: 1, healthRestore: 25 },
     ],
@@ -97,12 +114,13 @@ export function loadGameFromStorage(): SaveData | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SaveData;
     if (!parsed || typeof parsed !== 'object' || !parsed.player) return null;
-    // Merge mission definitions in case new missions were added
     const baseMissions = createInitialMissionMap();
     const mergedMissions = { ...baseMissions, ...parsed.missions };
+    const defaults = createDefaultSaveData();
     return {
-      ...createDefaultSaveData(),
+      ...defaults,
       ...parsed,
+      reputation: { ...createDefaultReputation(), ...(parsed.reputation || {}) },
       missions: mergedMissions,
     };
   } catch {

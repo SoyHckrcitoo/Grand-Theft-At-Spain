@@ -4,7 +4,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   AABB2D,
   ActiveActivity,
+  CutsceneShot,
   DistrictId,
+  FacialEmotion,
   GamePhase,
   GameSettings,
   HudSnapshot,
@@ -15,6 +17,7 @@ import {
   NPCRuntime,
   PhoneMessage,
   PlayableRegionId,
+  PlayerReputation,
   SaveData,
   ShopItem,
   VehicleKind,
@@ -22,6 +25,7 @@ import {
   WeatherType,
 } from '../types/game';
 import {
+  CITIZEN_LIFE_PROFILES,
   COLLECTIBLES_MADRID,
   DISTRICT_LABELS,
   getBuildingsForRegion,
@@ -46,12 +50,15 @@ import {
   WORLD_HALF_EXTENT,
 } from './worldData';
 import {
+  applyReputationEvent,
   calculateRaceOutcome,
   computeCameraPullIn,
   getTrafficLightPhase,
   resolveCircleVsAABBs,
+  resolveCircleVsVehicles,
   updateWantedTimer,
   validateAndApplyPurchase,
+  VehicleOBB,
 } from './physics';
 import { createMadridTextures, MadridTexturePack } from './textures';
 import {
@@ -64,16 +71,18 @@ import {
   createObservatoryDish,
   createSevillaPlazaLandmark,
   createSolPlazaMonument,
+  createStreetBench,
   createStreetLamp,
   createTerraceProp,
   createTrafficLight,
   createValenciaArtsLandmark,
   createVehicleModel,
+  setCharacterEmotion,
   TrafficLightRig,
   VehicleRig,
 } from './models';
 import { ProceduralAudioEngine } from './audio';
-import { createDefaultSaveData, saveGameToStorage } from './save';
+import { createDefaultReputation, createDefaultSaveData, saveGameToStorage } from './save';
 
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
@@ -161,6 +170,20 @@ export class MadridEngine {
   private activeMissionId: string | null = null;
   private activeActivity: ActiveActivity | null = null;
   private gpsTarget: { x: number; z: number; label: string } | null = null;
+  private reputation: PlayerReputation = createDefaultReputation();
+  private prologueCompleted = false;
+  private heistAlarmActive = false;
+  private heistSpotted = false;
+  private playerEmotion: FacialEmotion = 'neutro';
+  private punchAnimTimer = 0;
+  private happyTimer = 0;
+  private activeCutscene: {
+    title: string;
+    shots: CutsceneShot[];
+    shotIdx: number;
+    shotTimer: number;
+    onComplete?: () => void;
+  } | null = null;
   private stats = {
     distanceWalked: 0,
     distanceDriven: 0,
@@ -322,6 +345,8 @@ export class MadridEngine {
     this.asphaltMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.textures.asphalt,
+      bumpMap: this.textures.asphaltBump,
+      bumpScale: 0.035,
       roughness: 0.85,
       metalness: 0.05,
     });
@@ -575,7 +600,7 @@ export class MadridEngine {
       [60, -14], [84, -12], [-84, -40], [-84, 40],
     ]);
 
-    // Streetlamps
+    // Streetlamps & Madrid urban benches
     const lampSpots: [number, number][] = [
       [-15, -15], [15, -15], [-15, 15], [15, 15],
       [-40, -42], [40, -42], [-40, 42], [40, 42],
@@ -586,6 +611,45 @@ export class MadridEngine {
       group.position.set(lx, 0.14, lz);
       this.regionGroup.add(group);
       this.lampBulbs.push(bulbMat);
+    }
+
+    // Zebra crosswalks along Madrid avenues
+    const crosswalkMat = new THREE.MeshStandardMaterial({
+      map: this.textures.crosswalk,
+      transparent: true,
+      roughness: 0.78,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const cwGeo = new THREE.PlaneGeometry(5.6, 11.4);
+    for (const [cx, cz, rotY] of [
+      [-10, -50, 0],
+      [10, -50, 0],
+      [0, -40, Math.PI / 2],
+      [40, 0, 0],
+      [60, 0, 0],
+      [0, 40, Math.PI / 2],
+      [-40, 0, 0],
+    ] as [number, number, number][]) {
+      const cw = new THREE.Mesh(cwGeo, crosswalkMat);
+      cw.rotation.x = -Math.PI / 2;
+      cw.rotation.z = rotY;
+      cw.position.set(cx, 0.03, cz);
+      this.regionGroup.add(cw);
+    }
+
+    // Street benches
+    for (const [bx, bz, rotY] of [
+      [-11, -13, Math.PI / 4],
+      [11, -13, -Math.PI / 4],
+      [64, 16, Math.PI / 2],
+      [64, -13, 0],
+      [-42, -38, 0],
+    ] as [number, number, number][]) {
+      const bench = createStreetBench();
+      bench.position.set(bx, 0.14, bz);
+      bench.rotation.y = rotY;
+      this.regionGroup.add(bench);
     }
   }
 
@@ -1035,6 +1099,8 @@ export class MadridEngine {
 
   private spawnRegionActorsAndVehicles(region: PlayableRegionId): void {
     if (region === 'madrid') {
+      // Getaway sports car parked outside Banco Central in Alcalá + city vehicles
+      this.spawnVehicle('iberia_sol', 72, -10, -Math.PI * 0.5, false, 0, 0, '#c92a2a');
       this.spawnVehicle('iberia_sol', -7, -9, Math.PI * 0.25, false);
       this.spawnVehicle('taxi', 13, -10, -Math.PI * 0.5, false);
       this.spawnVehicle('moto', -14, 9, Math.PI * 0.85, false);
@@ -1054,9 +1120,98 @@ export class MadridEngine {
         this.spawnVehicle(t.kind, wp.x, wp.z, 0, true, (t.idx + 1) % loop.length, t.outer ? 1 : 0);
       }
 
+      // Bank interior characters (Diego accomplice + frightened director & clients at (-320, 180))
+      this.spawnNpc({
+        id: 'npc_diego',
+        name: 'Diego "El Chino"',
+        occupation: 'Socio del Golpe',
+        role: 'complice',
+        x: -317.8,
+        z: 174.5,
+        heading: Math.PI * 0.15,
+        speed: 0,
+        state: 'trabajar',
+        shirtColor: '#18181b',
+        pantsColor: '#27272a',
+        walkPhase: 0,
+        targetX: -317.8,
+        targetZ: 174.5,
+        homeX: -317.8,
+        homeZ: 174.5,
+        workX: -317.8,
+        workZ: 174.5,
+        activityLabel: 'Cubriendo la cámara acorazada',
+        emotion: 'decidido',
+        health: 100,
+        alive: true,
+        waitTimer: 0,
+        routineTimer: 99,
+        appearanceSeed: 2,
+        dialogueLines: [
+          '¡La bóveda ya está abierta, Mateo! Coge la bolsa del fondo y salimos directos al Iberia rojo en Alcalá.',
+        ],
+      });
+      this.spawnNpc({
+        id: 'npc_bank_director',
+        name: 'D. Ernesto Salgado',
+        occupation: 'Director del Banco',
+        role: 'peaton',
+        x: -324.2,
+        z: 179.0,
+        heading: -0.6,
+        speed: 0,
+        state: 'asustado',
+        shirtColor: '#1e293b',
+        pantsColor: '#0f172a',
+        walkPhase: 1,
+        targetX: -324.2,
+        targetZ: 179.0,
+        homeX: -324.2,
+        homeZ: 179.0,
+        workX: -324.2,
+        workZ: 179.0,
+        activityLabel: 'Manos arriba junto al mostrador',
+        emotion: 'asustado',
+        health: 100,
+        alive: true,
+        waitTimer: 0,
+        routineTimer: 99,
+        appearanceSeed: 4,
+        dialogueLines: ['¡Por favor, no disparéis! El dinero está en la cámara del fondo.'],
+      });
+      this.spawnNpc({
+        id: 'npc_bank_client_1',
+        name: 'Lucía clienta',
+        occupation: 'Cliente del Banco',
+        role: 'peaton',
+        x: -315.8,
+        z: 181.2,
+        heading: 0.7,
+        speed: 0,
+        state: 'asustado',
+        shirtColor: '#be185d',
+        pantsColor: '#1f2937',
+        walkPhase: 2,
+        targetX: -315.8,
+        targetZ: 181.2,
+        homeX: -315.8,
+        homeZ: 181.2,
+        workX: -315.8,
+        workZ: 181.2,
+        activityLabel: 'Esperando asustada en el vestíbulo',
+        emotion: 'asustado',
+        health: 100,
+        alive: true,
+        waitTimer: 0,
+        routineTimer: 99,
+        appearanceSeed: 7,
+        dialogueLines: ['¡No me hagáis nada, por favor!'],
+      });
+
       this.spawnNpc({
         id: 'npc_carmen',
         name: 'Carmen Vega',
+        occupation: 'Coordinadora de Sol',
         role: 'mision',
         x: 6,
         z: 10,
@@ -1068,7 +1223,17 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: 6,
         targetZ: 10,
+        homeX: 6,
+        homeZ: 10,
+        workX: 6,
+        workZ: 10,
+        activityLabel: 'Esperando contactos en Puerta del Sol',
+        emotion: 'feliz',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 1,
         missionId: 'm1_encargo_sol',
         dialogueLines: [
           '¡Hola Mateo! Qué alegría verte por la Puerta del Sol.',
@@ -1078,6 +1243,7 @@ export class MadridEngine {
       this.spawnNpc({
         id: 'npc_lucia',
         name: 'Lucía Serrano',
+        occupation: 'Mensajera Ejecutiva',
         role: 'mision',
         x: 18,
         z: -38,
@@ -1089,7 +1255,17 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: 18,
         targetZ: -38,
+        homeX: 18,
+        homeZ: -38,
+        workX: 18,
+        workZ: -38,
+        activityLabel: 'Gestionando envíos en Gran Vía',
+        emotion: 'decidido',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 3,
         missionId: 'm2_entrega_gv',
         dialogueLines: [
           'Gran Vía nunca duerme, pero la discreción vale oro aquí.',
@@ -1099,6 +1275,7 @@ export class MadridEngine {
       this.spawnNpc({
         id: 'npc_marcos',
         name: 'Marcos García',
+        occupation: 'Mecánico Jefe',
         role: 'mision',
         x: -22,
         z: 56,
@@ -1110,7 +1287,17 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: -22,
         targetZ: 56,
+        homeX: -22,
+        homeZ: 56,
+        workX: -22,
+        workZ: 56,
+        activityLabel: 'Revisando motores en el Taller',
+        emotion: 'neutro',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 5,
         missionId: 'm3_taller_sur',
         dialogueLines: [
           '¡Qué pasa, Mateo! El taller está a tope hoy.',
@@ -1118,19 +1305,24 @@ export class MadridEngine {
         ],
       });
 
-      this.spawnAmbientPeds([
-        [-4, 5, '#0f766e'], [10, 2, '#b45309'], [-12, -4, '#4338ca'], [8, -14, '#be185d'],
-        [-38, -36, '#15803d'], [38, -36, '#1d4ed8'], [-38, 36, '#9333ea'], [38, 36, '#0e7490'],
-        [56, 20, '#3f6212'], [-56, 10, '#c2410c'], [12, 58, '#4f46e5'], [-12, -58, '#0284c7'],
-      ]);
+      this.spawnLivingCitizens([
+        [-4, 5, 10, -8],
+        [10, 2, 18, -32],
+        [-12, -4, -36, -34],
+        [8, -14, 38, -36],
+        [-38, -36, -18, -38],
+        [38, -36, 56, -12],
+        [-38, 36, -16, 40],
+        [38, 36, 56, 20],
+        [56, 20, 62, 34],
+        [-56, 10, -40, 14],
+      ], 0);
     } else if (region === 'barcelona') {
       this.spawnVehicle('iberia_sol', -8, -12, 0, false);
       this.spawnVehicle('taxi', 12, -10, -Math.PI * 0.5, false);
       this.spawnVehicle('moto', -24, 6, Math.PI * 0.5, false);
-      // Speedboat moored next to Port Vell pier!
       this.spawnVehicle('lancha', 16, 54, 0, false);
 
-      // Coastal avenue traffic
       for (let i = 0; i < 3; i++) {
         const wp = TRAFFIC_LOOP_BARCELONA[i % TRAFFIC_LOOP_BARCELONA.length];
         this.spawnVehicle(i === 2 ? 'policia' : 'taxi', wp.x, wp.z, 0, true, (i + 1) % 4, 2);
@@ -1139,6 +1331,7 @@ export class MadridEngine {
       this.spawnNpc({
         id: 'npc_marta',
         name: 'Marta Puig',
+        occupation: 'Patrona de Port Vell',
         role: 'mision',
         x: 22,
         z: 36,
@@ -1150,18 +1343,30 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: 22,
         targetZ: 36,
+        homeX: 22,
+        homeZ: 36,
+        workX: 22,
+        workZ: 36,
+        activityLabel: 'Preparando amarres en Port Vell',
+        emotion: 'feliz',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 2,
         missionId: 'm6_barcelona_puerto',
         dialogueLines: [
           'Bienvenido a Barcelona, Mateo. El Mediterráneo está en calma.',
           'Ahí en el espigón tienes la lancha lista para salir a por la carga.',
         ],
       });
-      this.spawnAmbientPeds([
-        [-14, 14, '#0ea5e9'], [6, 16, '#f59e0b'], [-42, 26, '#ec4899'], [42, -12, '#10b981'],
-      ]);
+      this.spawnLivingCitizens([
+        [-14, 14, -2, 16],
+        [6, 16, 28, 14],
+        [-42, 26, -16, 26],
+        [42, -12, 20, -14],
+      ], 3);
     } else if (region === 'guadarrama') {
-      // Sierra de Guadarrama
       this.spawnVehicle('iberia_sol', 19, -8, -Math.PI * 0.35, false);
       this.spawnVehicle('furgon', -19, -8, Math.PI * 0.35, false);
       this.spawnVehicle('moto', -10, 12, 0, false);
@@ -1174,6 +1379,7 @@ export class MadridEngine {
       this.spawnNpc({
         id: 'npc_sierra',
         name: 'Guía Montaña',
+        occupation: 'Guarda Forestal',
         role: 'mision',
         x: -12,
         z: 8,
@@ -1185,21 +1391,32 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: -12,
         targetZ: 8,
+        homeX: -12,
+        homeZ: 8,
+        workX: -12,
+        workZ: 8,
+        activityLabel: 'Vigilando rutas de Navacerrada',
+        emotion: 'neutro',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 4,
         missionId: 'm5_sierra_secreto',
         dialogueLines: [
           'Hace fresco en Navacerrada, Mateo.',
           'Si subes al noreste verás la vieja antena del Observatorio de 1978. Ten cuidado ahí arriba.',
         ],
       });
-      this.spawnAmbientPeds([
-        [8, 6, '#b45309'], [-6, -24, '#15803d'], [20, 10, '#475569'],
-      ]);
+      this.spawnLivingCitizens([
+        [8, 6, 18, -6],
+        [-6, -24, 10, -20],
+        [20, 10, 4, 14],
+      ], 5);
     } else if (region === 'sevilla') {
       this.spawnVehicle('iberia_sol', -4, -10, 0, false);
       this.spawnVehicle('taxi', 22, -6, -Math.PI * 0.5, false);
       this.spawnVehicle('moto', -14, -12, Math.PI * 0.3, false);
-      // River boat moored at Guadalquivir dock
       this.spawnVehicle('lancha', -38, 22, Math.PI, false);
 
       for (let i = 0; i < 3; i++) {
@@ -1210,6 +1427,7 @@ export class MadridEngine {
       this.spawnNpc({
         id: 'npc_rafael',
         name: 'Rafael Morales',
+        occupation: 'Enlace del Guadalquivir',
         role: 'mision',
         x: 16,
         z: 4,
@@ -1221,22 +1439,33 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: 16,
         targetZ: 4,
+        homeX: 16,
+        homeZ: 4,
+        workX: 16,
+        workZ: 4,
+        activityLabel: 'Negociando junto a Plaza de España',
+        emotion: 'feliz',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 6,
         missionId: 'm7_sevilla_triana',
         dialogueLines: [
           '¡Bienvenido a Sevilla, Mateo! Aquí el calor aprieta, pero los negocios fluyen.',
           'Cruza el Puente de Triana hasta la taberna y llévame los papeles a Plaza de España.',
         ],
       });
-      this.spawnAmbientPeds([
-        [2, 6, '#dc2626'], [26, 12, '#0284c7'], [-56, -4, '#15803d'], [44, -14, '#7c3aed'],
-      ]);
+      this.spawnLivingCitizens([
+        [2, 6, 20, 12],
+        [26, 12, 34, -8],
+        [-56, -4, -68, 8],
+        [44, -14, 24, -14],
+      ], 2);
     } else {
-      // Valencia
       this.spawnVehicle('iberia_sol', -8, -18, 0, false);
       this.spawnVehicle('taxi', 10, -18, -Math.PI * 0.5, false);
       this.spawnVehicle('moto', 10, 26, Math.PI * 0.5, false);
-      // Speedboat moored off Malvarrosa pier
       this.spawnVehicle('lancha', 10, 68, 0, false);
 
       for (let i = 0; i < 3; i++) {
@@ -1247,6 +1476,7 @@ export class MadridEngine {
       this.spawnNpc({
         id: 'npc_elena',
         name: 'Elena Ferrer',
+        occupation: 'Coordinadora Levante',
         role: 'mision',
         x: 8,
         z: -8,
@@ -1258,36 +1488,64 @@ export class MadridEngine {
         walkPhase: 0,
         targetX: 8,
         targetZ: -8,
+        homeX: 8,
+        homeZ: -8,
+        workX: 8,
+        workZ: -8,
+        activityLabel: 'Observando el Turia',
+        emotion: 'decidido',
+        health: 100,
+        alive: true,
         waitTimer: 0,
+        routineTimer: 20,
+        appearanceSeed: 8,
         missionId: 'm8_valencia_turia',
         dialogueLines: [
           '¡Hola Mateo! Desde los Jardines del Turia dominamos toda la costa levantina.',
           'Acércate a la Ciutat de les Arts y asegura la última carga en la Malvarrosa.',
         ],
       });
-      this.spawnAmbientPeds([
-        [-18, -6, '#f59e0b'], [18, 28, '#0ea5e9'], [-36, 36, '#16a34a'], [12, -38, '#9333ea'],
-      ]);
+      this.spawnLivingCitizens([
+        [-18, -6, -4, -6],
+        [18, 28, 4, 28],
+        [-36, 36, -16, 32],
+        [12, -38, -8, -36],
+      ], 4);
     }
   }
 
-  private spawnAmbientPeds(spots: [number, number, string][]): void {
-    spots.forEach(([px, pz, shirt], idx) => {
+  private spawnLivingCitizens(spots: [number, number, number, number][], profileOffset: number): void {
+    spots.forEach(([hx, hz, wx, wz], idx) => {
+      const tpl = CITIZEN_LIFE_PROFILES[(idx + profileOffset) % CITIZEN_LIFE_PROFILES.length];
       this.spawnNpc({
-        id: `ped_${idx}`,
-        name: 'Vecino',
-        role: 'peaton',
-        x: px,
-        z: pz,
+        id: `cit_${this.currentRegion}_${idx}`,
+        name: tpl.name,
+        occupation: tpl.occupation,
+        role: tpl.isFamous ? 'famoso' : 'peaton',
+        x: hx,
+        z: hz,
         heading: idx * 0.9,
         speed: 1.55,
         state: 'caminar',
-        shirtColor: shirt,
-        pantsColor: idx % 2 === 0 ? '#1e293b' : '#3f3f46',
+        shirtColor: tpl.shirtColor,
+        pantsColor: tpl.pantsColor,
         walkPhase: idx,
-        targetX: px + (idx % 2 === 0 ? 14 : -14),
-        targetZ: pz + (idx % 3 === 0 ? 12 : -12),
-        waitTimer: 0,
+        targetX: wx,
+        targetZ: wz,
+        homeX: hx,
+        homeZ: hz,
+        workX: wx,
+        workZ: wz,
+        activityLabel: tpl.activityLabel,
+        emotion: tpl.isFamous ? 'feliz' : 'neutro',
+        health: 100,
+        alive: true,
+        waitTimer: (idx % 3) * 0.6,
+        routineTimer: 8 + (idx % 4) * 3,
+        appearanceSeed: idx + profileOffset,
+        isFamous: tpl.isFamous,
+        fameTitle: tpl.fameTitle,
+        dialogueLines: tpl.phrases,
       });
     });
   }
@@ -1338,16 +1596,89 @@ export class MadridEngine {
   }
 
   private spawnNpc(npc: NPCRuntime): void {
-    const rig = createArticulatedCharacter(
-      npc.shirtColor,
-      npc.pantsColor,
-      this.textures.contactShadow,
-      npc.role === 'policia',
-    );
-    rig.root.position.set(npc.x, 0.14, npc.z);
+    const rig = createArticulatedCharacter(npc.shirtColor, npc.pantsColor, this.textures.contactShadow, {
+      isPolice: npc.role === 'policia',
+      role: npc.role,
+      appearanceSeed: npc.appearanceSeed,
+      isFamous: npc.isFamous,
+    });
+    setCharacterEmotion(rig, npc.emotion, 0);
+    rig.root.position.set(npc.x, Math.abs(npc.x) > 250 ? 0 : 0.14, npc.z);
     rig.root.rotation.y = npc.heading;
     this.actorsGroup.add(rig.root);
     this.npcs.push({ state: npc, rig });
+  }
+
+  // ---- CUTSCENE DIRECTOR ----
+
+  public playCutscene(title: string, shots: CutsceneShot[], onComplete?: () => void): void {
+    if (shots.length === 0) {
+      onComplete?.();
+      return;
+    }
+    this.activeCutscene = {
+      title,
+      shots,
+      shotIdx: 0,
+      shotTimer: 0,
+      onComplete,
+    };
+    this.audio.playCutsceneSting();
+    if (shots[0].emotion) this.playerEmotion = shots[0].emotion;
+    this.camera.position.set(shots[0].camFrom.x, shots[0].camFrom.y, shots[0].camFrom.z);
+    this.camera.lookAt(shots[0].lookAt.x, shots[0].lookAt.y, shots[0].lookAt.z);
+    this.setPhase('cutscene');
+  }
+
+  public skipCutscene(): void {
+    if (!this.activeCutscene) return;
+    const cb = this.activeCutscene.onComplete;
+    this.activeCutscene = null;
+    this.audio.playUiClick();
+    this.setPhase('playing');
+    this.syncPlayerAndCameraImmediate();
+    cb?.();
+    this.emitHud();
+  }
+
+  private updateCutscene(dt: number): void {
+    if (!this.activeCutscene) return;
+    const cs = this.activeCutscene;
+    const shot = cs.shots[cs.shotIdx];
+    if (!shot) {
+      this.skipCutscene();
+      return;
+    }
+
+    cs.shotTimer += dt;
+    const t = Math.min(1, cs.shotTimer / Math.max(0.2, shot.durationSec));
+    const smoothT = t * t * (3 - 2 * t);
+    this.camera.position.set(
+      THREE.MathUtils.lerp(shot.camFrom.x, shot.camTo.x, smoothT),
+      THREE.MathUtils.lerp(shot.camFrom.y, shot.camTo.y, smoothT),
+      THREE.MathUtils.lerp(shot.camFrom.z, shot.camTo.z, smoothT),
+    );
+    this.camera.lookAt(shot.lookAt.x, shot.lookAt.y, shot.lookAt.z);
+    if (shot.emotion) this.playerEmotion = shot.emotion;
+    setCharacterEmotion(this.playerRig, this.playerEmotion, (this.elapsed * 0.37) % 1);
+    for (const { state, rig } of this.npcs) {
+      setCharacterEmotion(rig, state.emotion, (this.elapsed * 0.35 + state.appearanceSeed * 0.17) % 1);
+    }
+
+    if (cs.shotTimer >= shot.durationSec) {
+      cs.shotIdx += 1;
+      cs.shotTimer = 0;
+      if (cs.shotIdx >= cs.shots.length) {
+        const cb = cs.onComplete;
+        this.activeCutscene = null;
+        this.setPhase('playing');
+        this.syncPlayerAndCameraImmediate();
+        cb?.();
+        this.emitHud();
+        return;
+      }
+      this.emitHud();
+    }
   }
 
   // ---- PUBLIC API FOR REACT SHELL ----
@@ -1358,10 +1689,57 @@ export class MadridEngine {
       this.audio.playUiClick();
     }
     this.loadSaveData(createDefaultSaveData());
-    this.setPhase('playing');
+
+    // Start directly inside Banco Central de España for the GTA-style Bank Heist Prologue!
+    const bankPortal = INTERIOR_PORTALS.find((p) => p.id === 'int_banco_central');
+    if (bankPortal) {
+      this.insideInterior = bankPortal;
+      this.returnExteriorPos = { x: 72, z: -10, heading: Math.PI };
+      this.playerX = bankPortal.interiorCenter.x;
+      this.playerY = 0;
+      this.playerZ = bankPortal.interiorCenter.z + 2.8;
+      this.playerHeading = Math.PI;
+      this.camYaw = Math.PI;
+      this.playerEmotion = 'decidido';
+      this.gpsTarget = { x: -320, z: 173, label: 'Cámara Acorazada · Banco Central' };
+    }
     this.syncPlayerAndCameraImmediate();
-    this.notify('Bienvenido a Madrid · Habla con Carmen en la Puerta del Sol');
-    this.emitHud();
+
+    this.playCutscene(
+      'PRÓLOGO: GOLPE AL BANCO CENTRAL',
+      [
+        {
+          durationSec: 2.8,
+          camFrom: { x: 86, y: 7.5, z: -3 },
+          camTo: { x: 72, y: 5.5, z: -8 },
+          lookAt: { x: 72, y: 6.5, z: -24 },
+          speaker: 'Diego "El Chino"',
+          subtitle: 'Madrid, 15:12. Banco Central de España. Cinco minutos dentro y directos a Alcalá.',
+          emotion: 'decidido',
+        },
+        {
+          durationSec: 2.8,
+          camFrom: { x: -315.4, y: 2.8, z: 185.6 },
+          camTo: { x: -317.8, y: 2.1, z: 179.5 },
+          lookAt: { x: -320, y: 1.4, z: 173 },
+          speaker: 'Cámara Acorazada',
+          subtitle: 'La puerta de acero ya está abierta. Acércate al fondo y recoge la bolsa del botín.',
+          emotion: 'decidido',
+        },
+        {
+          durationSec: 2.5,
+          camFrom: { x: -322.2, y: 2.0, z: 181.2 },
+          camTo: { x: -320.2, y: 1.85, z: 181.5 },
+          lookAt: { x: -319.3, y: 1.65, z: 183.8 },
+          speaker: 'Mateo Reyes',
+          subtitle: 'Nadie sale herido si todo el mundo coopera. ¡Vamos a por el dinero!',
+          emotion: 'decidido',
+        },
+      ],
+      () => {
+        this.notify('Prólogo activo: ve hacia el fondo de la cámara acorazada para recoger el botín');
+      },
+    );
   }
 
   public continueGame(saved: SaveData): void {
@@ -1499,11 +1877,21 @@ export class MadridEngine {
   public setPhase(next: GamePhase): void {
     this.phase = next;
     document.body.dataset.state =
-      next === 'playing' ? 'playing' : next === 'title' ? 'title' : next === 'gameover' ? 'gameover' : 'paused';
+      next === 'playing'
+        ? 'playing'
+        : next === 'cutscene'
+        ? 'cutscene'
+        : next === 'title'
+        ? 'title'
+        : next === 'gameover'
+        ? 'gameover'
+        : 'paused';
     if (next !== 'playing') {
       this.keys.clear();
       this.isPointerDown = false;
-      this.audio.silenceLoops();
+      if (next !== 'cutscene') {
+        this.audio.silenceLoops();
+      }
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
       }
@@ -1608,9 +1996,18 @@ export class MadridEngine {
     this.setPhase('playing');
   }
 
+  public getReputationPriceMultiplier(): number {
+    if (this.reputation.recognisedByPublic) return 1.2;
+    if (this.reputation.honor >= 30) return 0.85;
+    return 1.0;
+  }
+
   public buyShopItem(item: ShopItem): { ok: boolean; message: string } {
     this.audio.unlock();
-    const check = validateAndApplyPurchase(this.playerMoney, item);
+    const mult = this.getReputationPriceMultiplier();
+    const effectivePrice = item.price > 0 ? Math.round(item.price * mult) : 0;
+    const adjustedItem: ShopItem = { ...item, price: effectivePrice };
+    const check = validateAndApplyPurchase(this.playerMoney, adjustedItem);
     if (!check.ok) {
       return { ok: false, message: check.reason || 'Dinero insuficiente' };
     }
@@ -1624,6 +2021,7 @@ export class MadridEngine {
       this.outfitColor = item.outfitColor;
       this.outfitName = item.outfitName;
       this.playerRig.jacketMat.color.set(item.outfitColor);
+      this.reputation = applyReputationEvent(this.reputation, { type: 'disguise_outfit' });
     }
     if (item.repairAll && this.lastVehicleIdx !== null && this.vehicles[this.lastVehicleIdx]) {
       this.vehicles[this.lastVehicleIdx].state.health = 100;
@@ -1655,7 +2053,12 @@ export class MadridEngine {
     this.saveCurrentGame();
     this.onDataChange?.();
     this.emitHud();
-    return { ok: true, message: `Comprado: ${item.name}` };
+    return {
+      ok: true,
+      message: item.outfitColor
+        ? `Atuendo equipado: ${item.outfitName}. Ya no te reconocen en la calle.`
+        : `Comprado: ${item.name} (${effectivePrice} €)`,
+    };
   }
 
   public useInventoryItem(itemId: string): boolean {
@@ -1685,11 +2088,17 @@ export class MadridEngine {
   }
 
   public respawnAfterGameOver(): void {
+    const wasArrested = this.gameOverReason === 'detenido';
+    if (wasArrested) {
+      this.reputation = applyReputationEvent(this.reputation, { type: 'arrested' });
+    }
     this.playerHealth = 100;
     this.playerStamina = 100;
     this.wantedLevel = 0;
     this.wantedCooldown = 0;
     this.arrestTimer = 0;
+    this.heistAlarmActive = false;
+    this.playerRig.lootBag.visible = false;
     this.gameOverReason = null;
     this.activeVehicleIdx = null;
     this.insideInterior = null;
@@ -1700,7 +2109,13 @@ export class MadridEngine {
     this.playerZ = sp.z;
     this.playerMoney = Math.max(0, this.playerMoney - 50);
     this.setPhase('playing');
-    this.notify('Has salido del centro médico / comisaría (-50 €)');
+    this.notify(
+      wasArrested
+        ? 'Has pagado fianza en comisaría (-50 €). La prensa recuerda tu historial.'
+        : 'Has salido del centro médico (-50 €)',
+    );
+    this.saveCurrentGame();
+    this.onDataChange?.();
   }
 
   public getSnapshotData(): {
@@ -1731,9 +2146,10 @@ export class MadridEngine {
 
   private buildSaveData(): SaveData {
     return {
-      version: 2,
+      version: 3,
       timestamp: new Date().toISOString(),
       currentRegion: this.currentRegion,
+      prologueCompleted: this.prologueCompleted,
       player: {
         x: this.insideInterior ? this.returnExteriorPos.x : this.playerX,
         z: this.insideInterior ? this.returnExteriorPos.z : this.playerZ,
@@ -1743,6 +2159,11 @@ export class MadridEngine {
         money: Math.round(this.playerMoney),
         outfitColor: this.outfitColor,
         outfitName: this.outfitName,
+      },
+      reputation: {
+        ...this.reputation,
+        killedFamousPeople: [...this.reputation.killedFamousPeople],
+        newsHeadlines: [...this.reputation.newsHeadlines],
       },
       timeOfDay: this.timeOfDay,
       weather: this.weather,
@@ -1761,6 +2182,18 @@ export class MadridEngine {
     this.collectedIds = new Set(data.collectedIds);
     this.buildRegionWorld(data.currentRegion || 'madrid');
 
+    this.prologueCompleted = !!data.prologueCompleted;
+    this.reputation = {
+      ...createDefaultReputation(),
+      ...(data.reputation || {}),
+      killedFamousPeople: [...(data.reputation?.killedFamousPeople || [])],
+      newsHeadlines: [...(data.reputation?.newsHeadlines || createDefaultReputation().newsHeadlines)],
+    };
+    this.heistAlarmActive = false;
+    this.heistSpotted = false;
+    this.activeCutscene = null;
+    this.playerEmotion = 'neutro';
+
     this.playerX = data.player.x;
     this.playerZ = data.player.z;
     this.playerY = 0;
@@ -1771,6 +2204,7 @@ export class MadridEngine {
     this.outfitColor = data.player.outfitColor;
     this.outfitName = data.player.outfitName;
     this.playerRig.jacketMat.color.set(this.outfitColor);
+    this.playerRig.lootBag.visible = false;
     this.playerRig.root.visible = true;
     this.activeVehicleIdx = null;
     this.insideInterior = null;
@@ -1796,13 +2230,20 @@ export class MadridEngine {
   }
 
   private syncPlayerAndCameraImmediate(): void {
-    this.playerRig.root.position.set(this.playerX, 0.14, this.playerZ);
+    const groundY = this.insideInterior ? 0 : 0.14;
+    this.playerRig.root.position.set(this.playerX, groundY, this.playerZ);
     this.playerRig.root.rotation.y = this.playerHeading;
-    this.camPos.set(
-      this.playerX - Math.sin(this.camYaw) * Math.cos(this.camPitch) * this.settings.cameraDistance,
-      1.82 + Math.sin(this.camPitch) * this.settings.cameraDistance + 0.35,
-      this.playerZ - Math.cos(this.camYaw) * Math.cos(this.camPitch) * this.settings.cameraDistance,
-    );
+    const dist = this.insideInterior ? 4.1 : this.settings.cameraDistance;
+    let cx = this.playerX - Math.sin(this.camYaw) * Math.cos(this.camPitch) * dist;
+    let cy = 1.82 + Math.sin(this.camPitch) * dist + 0.35;
+    let cz = this.playerZ - Math.cos(this.camYaw) * Math.cos(this.camPitch) * dist;
+    if (this.insideInterior) {
+      const ic = this.insideInterior.interiorCenter;
+      cx = THREE.MathUtils.clamp(cx, ic.x - 7.1, ic.x + 7.1);
+      cy = THREE.MathUtils.clamp(cy, 1.0, 4.1);
+      cz = THREE.MathUtils.clamp(cz, ic.z - 7.1, ic.z + 7.1);
+    }
+    this.camPos.set(cx, cy, cz);
     this.camTarget.set(this.playerX, 1.82, this.playerZ);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camTarget);
@@ -1820,12 +2261,13 @@ export class MadridEngine {
     this.touchInput.lookDeltaY += dy;
   }
 
-  public triggerTouchAction(action: 'jump' | 'interact' | 'radio' | 'horn' | 'taxi'): void {
+  public triggerTouchAction(action: 'jump' | 'interact' | 'radio' | 'horn' | 'taxi' | 'attack'): void {
     if (action === 'jump') this.justPressed.add('Space');
     if (action === 'interact') this.justPressed.add('KeyE');
     if (action === 'radio') this.justPressed.add('KeyR');
     if (action === 'horn') this.justPressed.add('KeyH');
     if (action === 'taxi') this.justPressed.add('KeyF');
+    if (action === 'attack') this.justPressed.add('KeyQ');
   }
 
   public setOrientationBlocked(blocked: boolean): void {
@@ -1856,6 +2298,12 @@ export class MadridEngine {
     if (this.phase === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
       e.preventDefault();
       this.startNewGame();
+      return;
+    }
+
+    if (this.phase === 'cutscene' && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape')) {
+      e.preventDefault();
+      this.skipCutscene();
       return;
     }
 
@@ -1992,6 +2440,8 @@ export class MadridEngine {
     } else if (this.phase === 'title') {
       this.updateTitleFlyover(dt);
       this.updateTrafficAndPeds(dt, false);
+    } else if (this.phase === 'cutscene') {
+      this.updateCutscene(dt);
     } else if (this.phase === 'playing') {
       this.updateGameplay(dt);
     }
@@ -2032,6 +2482,8 @@ export class MadridEngine {
 
   private updateGameplay(dt: number): void {
     this.timeOfDay = (this.timeOfDay + dt * (1 / 60)) % 24;
+    if (this.punchAnimTimer > 0) this.punchAnimTimer = Math.max(0, this.punchAnimTimer - dt);
+    if (this.happyTimer > 0) this.happyTimer = Math.max(0, this.happyTimer - dt);
 
     if (this.notificationTimer > 0) {
       this.notificationTimer -= dt;
@@ -2054,6 +2506,10 @@ export class MadridEngine {
       this.handleInteractAction();
     }
 
+    if (this.justPressed.has('KeyQ') && this.activeVehicleIdx === null) {
+      this.handleAttackAction();
+    }
+
     if (this.justPressed.has('KeyR') && this.activeVehicleIdx !== null) {
       this.cycleRadioStation();
     }
@@ -2070,8 +2526,9 @@ export class MadridEngine {
     if (this.justPressed.has('KeyH') && this.activeVehicleIdx !== null) {
       this.audio.playHorn();
       for (const { state: npc } of this.npcs) {
-        if (npc.role === 'peaton' && Math.hypot(npc.x - this.playerX, npc.z - this.playerZ) < 10) {
+        if (npc.alive && (npc.role === 'peaton' || npc.role === 'famoso') && Math.hypot(npc.x - this.playerX, npc.z - this.playerZ) < 10) {
           npc.state = 'huir';
+          npc.emotion = 'asustado';
           npc.targetX = npc.x + (npc.x - this.playerX) * 1.8;
           npc.targetZ = npc.z + (npc.z - this.playerZ) * 1.8;
         }
@@ -2087,14 +2544,31 @@ export class MadridEngine {
     if (!this.insideInterior) {
       this.updateTrafficAndPeds(dt, true);
       this.updatePoliceSystem(dt);
-      this.updateCollectiblesAndMissions(dt);
       this.updateActiveActivity(dt);
+    } else {
+      // Animate bank/interior NPCs' subtle reactions & facial blinking
+      for (const { state: npc, rig } of this.npcs) {
+        if (Math.abs(npc.x) > 250 && npc.alive) {
+          setCharacterEmotion(rig, npc.emotion, (this.elapsed * 0.35 + npc.appearanceSeed * 0.17) % 1);
+          rig.bodyGroup.position.y = Math.sin(this.elapsed * 3.5 + npc.appearanceSeed) * 0.015;
+        }
+      }
     }
 
+    // Always evaluate active mission objectives (supports interior vault loot!)
+    this.updateCollectiblesAndMissions(dt);
     this.updateThirdPersonCamera(dt);
+
+    // Player live facial emotion
+    if (this.punchAnimTimer > 0) this.playerEmotion = 'enfadado';
+    else if (this.heistAlarmActive || this.wantedLevel > 0 || this.activeActivity) this.playerEmotion = 'decidido';
+    else if (this.happyTimer > 0) this.playerEmotion = 'feliz';
+    else this.playerEmotion = 'neutro';
+    setCharacterEmotion(this.playerRig, this.playerEmotion, (this.elapsed * 0.37) % 1);
 
     const activeVeh = this.activeVehicleIdx !== null ? this.vehicles[this.activeVehicleIdx]?.state : null;
     const anySiren = this.wantedLevel > 0 && !this.insideInterior;
+    const heistOrChaseActive = this.heistAlarmActive || this.wantedLevel > 0 || this.activeMissionId === 'm0_atraco_banco';
     this.audio.updateLoops(
       dt,
       !!activeVeh,
@@ -2102,6 +2576,7 @@ export class MadridEngine {
       anySiren,
       activeVeh ? 0 : this.playerSpeed,
       this.elapsed,
+      heistOrChaseActive,
     );
 
     if (!this.insideInterior) {
@@ -2225,8 +2700,20 @@ export class MadridEngine {
           return;
         }
         const resolved = resolveCircleVsAABBs(nextX, nextZ, 0.52, this.activeColliders);
-        this.playerX = resolved.x;
-        this.playerZ = resolved.z;
+        const vehRes = resolveCircleVsVehicles(resolved.x, resolved.z, 0.52, this.getVehicleOBBs());
+        const finalRes = vehRes.collided
+          ? resolveCircleVsAABBs(vehRes.x, vehRes.z, 0.52, this.activeColliders)
+          : vehRes;
+        this.playerX = finalRes.x;
+        this.playerZ = finalRes.z;
+      }
+    } else if (!this.insideInterior) {
+      // Even if player stands still, moving cars push player aside solidly
+      const vehRes = resolveCircleVsVehicles(this.playerX, this.playerZ, 0.52, this.getVehicleOBBs());
+      if (vehRes.collided) {
+        const safe = resolveCircleVsAABBs(vehRes.x, vehRes.z, 0.52, this.activeColliders);
+        this.playerX = safe.x;
+        this.playerZ = safe.z;
       }
     }
 
@@ -2254,7 +2741,10 @@ export class MadridEngine {
     this.playerRig.bodyGroup.scale.y = THREE.MathUtils.damp(this.playerRig.bodyGroup.scale.y, 1, 14, dt);
     this.playerRig.bodyGroup.scale.z = THREE.MathUtils.damp(this.playerRig.bodyGroup.scale.z, 1, 14, dt);
 
-    if (this.playerSpeed > 0.25 && this.playerGrounded) {
+    if (this.punchAnimTimer > 0) {
+      this.playerRig.rightArm.rotation.x = -1.75;
+      this.playerRig.leftArm.rotation.x = 0.35;
+    } else if (this.playerSpeed > 0.25 && this.playerGrounded) {
       this.playerWalkPhase += this.playerSpeed * dt * 2.1;
       const swing = Math.sin(this.playerWalkPhase) * Math.min(0.85, this.playerSpeed * 0.11);
       this.playerRig.leftLeg.rotation.x = swing;
@@ -2386,12 +2876,107 @@ export class MadridEngine {
     }
   }
 
+  private getVehicleOBBs(): VehicleOBB[] {
+    return this.vehicles.map(({ state }) => {
+      const spec = VEHICLE_SPECS[state.kind];
+      return {
+        id: state.id,
+        x: state.x,
+        z: state.z,
+        heading: state.heading,
+        length: spec.length,
+        width: spec.width,
+        speed: state.speed,
+      };
+    });
+  }
+
+  private handleAttackAction(): void {
+    this.punchAnimTimer = 0.28;
+    this.audio.playPunch();
+    let bestNpc: NPCRuntime | null = null;
+    let bestDist = 2.4;
+    for (const { state } of this.npcs) {
+      if (!state.alive || state.role === 'complice' || state.role === 'mision') continue;
+      const d = Math.hypot(state.x - this.playerX, state.z - this.playerZ);
+      if (d < bestDist) {
+        bestDist = d;
+        bestNpc = state;
+      }
+    }
+    if (!bestNpc) return;
+    this.damageNpc(bestNpc, 50, 'golpe');
+  }
+
+  private damageNpc(npc: NPCRuntime, dmg: number, source: 'golpe' | 'vehiculo'): void {
+    if (!npc.alive) return;
+    npc.health = Math.max(0, npc.health - dmg);
+    npc.emotion = 'asustado';
+    npc.state = 'huir';
+    npc.speechBubble = source === 'vehiculo' ? '¡Cuidado con el coche!' : '¡Oye! ¡Qué haces!';
+    npc.speechTimer = 3.0;
+    this.audio.playImpact(0.7);
+
+    // Witness check: another living citizen within 24m OR police within 36m
+    let witnessed = false;
+    for (const { state: other } of this.npcs) {
+      if (!other.alive || other.id === npc.id) continue;
+      const d = Math.hypot(other.x - npc.x, other.z - npc.z);
+      if (d < 24) {
+        witnessed = true;
+        other.emotion = 'sorpresa';
+        other.speechBubble = npc.isFamous ? `¡Ha atacado a ${npc.name}!` : '¡Policía! ¡Ayuda!';
+        other.speechTimer = 3.8;
+      }
+    }
+    for (const { state: v } of this.vehicles) {
+      if (v.isPolice && Math.hypot(v.x - npc.x, v.z - npc.z) < 36) {
+        witnessed = true;
+      }
+    }
+
+    if (npc.health > 0) {
+      if (witnessed) this.raiseWanted(1);
+      return;
+    }
+
+    // NPC knocked out / killed
+    npc.alive = false;
+    npc.speed = 0;
+    if (npc.isFamous) {
+      this.reputation = applyReputationEvent(this.reputation, {
+        type: 'kill_famous',
+        name: npc.name,
+        caughtOrWitnessed: witnessed,
+      });
+      if (witnessed) {
+        this.wantedLevel = Math.max(this.wantedLevel, 4);
+        this.wantedCooldown = 28;
+        this.notify(`¡ESCÁNDALO NACIONAL! Testigos vieron el ataque a ${npc.name}. Te recordarán en toda España.`);
+      } else {
+        this.notify(`Has eliminado a ${npc.name} sin testigos directos.`);
+      }
+    } else {
+      this.reputation = applyReputationEvent(this.reputation, {
+        type: 'kill_citizen',
+        witnessed,
+      });
+      if (witnessed) {
+        this.raiseWanted(2);
+        this.notify('Testigos han dado tu descripción a la Policía Nacional.');
+      } else {
+        this.notify('Incidente sin testigos cercanos.');
+      }
+    }
+    this.saveCurrentGame();
+    this.onDataChange?.();
+  }
+
   private handleInteractAction(): void {
     if (this.activeVehicleIdx !== null) {
       const veh = this.vehicles[this.activeVehicleIdx].state;
       veh.speed = 0;
       if (veh.isBoat) {
-        // Disembark back onto Port Vell pier
         this.playerX = 22;
         this.playerZ = 52;
       } else {
@@ -2410,8 +2995,31 @@ export class MadridEngine {
 
     if (this.insideInterior) {
       const ic = this.insideInterior.interiorCenter;
-      if (this.playerZ > ic.z + 4.5) this.exitCurrentInterior();
-      else this.setPhase('shop');
+      if (this.playerZ > ic.z + 4.5) {
+        this.exitCurrentInterior();
+        return;
+      }
+      if (this.insideInterior.type === 'banco') {
+        const nearVault = Math.hypot(this.playerX - ic.x, this.playerZ - (ic.z - 7)) < 4.2;
+        if (nearVault) {
+          this.completeVaultLootObjective();
+          return;
+        }
+        const diego = this.npcs.find((n) => n.state.id === 'npc_diego');
+        if (diego && Math.hypot(this.playerX - diego.state.x, this.playerZ - diego.state.z) < 3.5) {
+          this.activeDialogue = {
+            npcId: diego.state.id,
+            speaker: diego.state.name,
+            role: diego.state.occupation,
+            lines: diego.state.dialogueLines || ['¡Agarra el botín del fondo y sal por Alcalá!'],
+          };
+          this.setPhase('dialogue');
+          return;
+        }
+        this.notify('Acércate a la cámara acorazada del fondo o sal por la puerta verde');
+        return;
+      }
+      this.setPhase('shop');
       return;
     }
 
@@ -2425,13 +3033,13 @@ export class MadridEngine {
 
     // Story NPCs
     for (const { state } of this.npcs) {
-      if (state.role !== 'mision') continue;
+      if (!state.alive || state.role !== 'mision') continue;
       if (Math.hypot(this.playerX - state.x, this.playerZ - state.z) < 3.8) {
         const missionDef = this.findAvailableMissionForNpc(state.id);
         this.activeDialogue = {
           npcId: state.id,
           speaker: state.name,
-          role: `Contacto en ${REGION_LABELS[this.currentRegion]}`,
+          role: `${state.occupation} · ${REGION_LABELS[this.currentRegion]}`,
           lines: state.dialogueLines || ['¡Qué pasa, Mateo!'],
           missionToOffer: missionDef,
         };
@@ -2451,8 +3059,10 @@ export class MadridEngine {
         };
         this.insideInterior = portal;
         this.playerX = portal.interiorCenter.x;
-        this.playerZ = portal.interiorCenter.z + 3.5;
+        this.playerZ = portal.interiorCenter.z + 2.8;
         this.playerHeading = Math.PI;
+        this.camYaw = Math.PI;
+        this.syncPlayerAndCameraImmediate();
         this.audio.playDoor();
         this.notify(`Has entrado en ${portal.name}`);
         this.emitHud();
@@ -2460,7 +3070,7 @@ export class MadridEngine {
       }
     }
 
-    // Nearby Vehicles (including moored Speedboat in Barcelona)
+    // Nearby Vehicles (including moored Speedboat)
     let bestIdx = -1;
     let bestDist = 4.8;
     this.vehicles.forEach(({ state }, idx) => {
@@ -2486,6 +3096,33 @@ export class MadridEngine {
         this.notify(`Conduciendo: ${target.label} · R Radio · H Claxon`);
       }
       this.emitHud();
+      return;
+    }
+
+    // Converse with any living citizen or famous VIP in the street
+    for (const { state } of this.npcs) {
+      if (!state.alive || Math.abs(state.x) > 250) continue;
+      if (Math.hypot(this.playerX - state.x, this.playerZ - state.z) < 3.5) {
+        const extraLines = [...(state.dialogueLines || [`Estoy ${state.activityLabel.toLowerCase()}.`])];
+        if (this.reputation.recognisedByPublic) {
+          extraLines.unshift(
+            this.reputation.killedFamousPeople.length > 0
+              ? '¡Eres Mateo Reyes! Te he visto en todos los telediarios... ¡no me hagas nada!'
+              : 'Te he reconocido por las calles, Mateo. Deberías cambiar de chaqueta en la Boutique.',
+          );
+        } else if (this.reputation.honor >= 25) {
+          extraLines.unshift('¡Mateo! Por aquí la gente habla bien de tu trabajo y te respeta.');
+        }
+        this.activeDialogue = {
+          npcId: state.id,
+          speaker: state.name,
+          role: state.fameTitle ? `${state.fameTitle} · ${state.activityLabel}` : `${state.occupation} · ${state.activityLabel}`,
+          lines: extraLines,
+        };
+        this.audio.playUiClick();
+        this.setPhase('dialogue');
+        return;
+      }
     }
   }
 
@@ -2562,7 +3199,6 @@ export class MadridEngine {
       while (diff < -Math.PI) diff += Math.PI * 2;
       v.heading += Math.sign(diff) * Math.min(Math.abs(diff), 3.0 * dt);
 
-      // Respect Madrid red traffic lights at intersections
       let stopForSignal = false;
       if (this.currentRegion === 'madrid' && this.trafficLights.length > 0) {
         const movingNS = Math.abs(Math.cos(v.heading)) > Math.abs(Math.sin(v.heading));
@@ -2577,8 +3213,23 @@ export class MadridEngine {
         }
       }
 
+      // Yield to player AND nearby vehicles ahead
+      let tooCloseToOtherCar = false;
+      for (let j = 0; j < this.vehicles.length; j++) {
+        if (j === i) continue;
+        const other = this.vehicles[j].state;
+        if (Math.hypot(other.x - v.x, other.z - v.z) < 5.5) {
+          const dot =
+            Math.sin(v.heading) * (other.x - v.x) + Math.cos(v.heading) * (other.z - v.z);
+          if (dot > 0) {
+            tooCloseToOtherCar = true;
+            break;
+          }
+        }
+      }
+
       const distToPlayer = Math.hypot(this.playerX - v.x, this.playerZ - v.z);
-      const targetSpd = distToPlayer < 8 || stopForSignal ? 0 : 10.5;
+      const targetSpd = distToPlayer < 7.5 || stopForSignal || tooCloseToOtherCar ? 0 : 10.5;
       v.speed = THREE.MathUtils.damp(v.speed, targetSpd, 4, dt);
 
       const nx = v.x + Math.sin(v.heading) * v.speed * dt;
@@ -2600,65 +3251,130 @@ export class MadridEngine {
       }
     }
 
+    const vehicleOBBs = this.getVehicleOBBs();
+    const activeVeh = this.activeVehicleIdx !== null ? this.vehicles[this.activeVehicleIdx].state : null;
+
     for (const { state: npc, rig } of this.npcs) {
-      if (npc.role === 'mision') {
-        const d = Math.hypot(this.playerX - npc.x, this.playerZ - npc.z);
-        if (d < 8) npc.heading = Math.atan2(this.playerX - npc.x, this.playerZ - npc.z);
-        rig.root.rotation.y = npc.heading;
+      // Interior NPCs are updated separately while inside
+      if (Math.abs(npc.x) > 250) continue;
+
+      if (!npc.alive) {
+        rig.root.rotation.x = Math.PI / 2;
+        rig.root.position.set(npc.x, 0.24, npc.z);
         continue;
       }
 
-      const activeVeh = this.activeVehicleIdx !== null ? this.vehicles[this.activeVehicleIdx].state : null;
-      if (activeVeh && Math.abs(activeVeh.speed) > 9) {
-        const dCar = Math.hypot(activeVeh.x - npc.x, activeVeh.z - npc.z);
-        if (dCar < 6.5) {
+      if (npc.speechTimer && npc.speechTimer > 0) {
+        npc.speechTimer = Math.max(0, npc.speechTimer - dt);
+        if (npc.speechTimer <= 0) npc.speechBubble = undefined;
+      }
+
+      const dToPlayer = Math.hypot(this.playerX - npc.x, this.playerZ - npc.z);
+
+      // Public Memory reaction when Mateo is recognised in public!
+      if (
+        checkImpacts &&
+        this.reputation.recognisedByPublic &&
+        npc.role !== 'mision' &&
+        npc.role !== 'policia' &&
+        npc.role !== 'complice' &&
+        dToPlayer < 10.5
+      ) {
+        if (npc.state !== 'huir') {
           npc.state = 'huir';
-          npc.targetX = npc.x + (npc.x - activeVeh.x) * 2.5;
-          npc.targetZ = npc.z + (npc.z - activeVeh.z) * 2.5;
-          if (dCar < 1.8) {
-            this.raiseWanted(1);
-            this.audio.playImpact(0.5);
-          }
+          npc.emotion = 'asustado';
+          npc.speechBubble = this.reputation.killedFamousPeople.length > 0
+            ? '¡Es Mateo Reyes! ¡Apartaos!'
+            : '¡Ese es el sospechoso de las noticias!';
+          npc.speechTimer = 3.2;
+          npc.targetX = THREE.MathUtils.clamp(npc.x + (npc.x - this.playerX) * 2.2, -105, 105);
+          npc.targetZ = THREE.MathUtils.clamp(npc.z + (npc.z - this.playerZ) * 2.2, -105, 105);
         }
       }
 
-      if (npc.waitTimer > 0) {
+      if (npc.role === 'mision') {
+        if (dToPlayer < 8) npc.heading = Math.atan2(this.playerX - npc.x, this.playerZ - npc.z);
+        const vehRes = resolveCircleVsVehicles(npc.x, npc.z, 0.5, vehicleOBBs);
+        npc.x = vehRes.x;
+        npc.z = vehRes.z;
+        rig.root.position.set(npc.x, 0.14, npc.z);
+        rig.root.rotation.y = npc.heading;
+        setCharacterEmotion(rig, npc.emotion, (this.elapsed * 0.35 + npc.appearanceSeed * 0.17) % 1);
+        continue;
+      }
+
+      if (activeVeh && Math.abs(activeVeh.speed) > 8.5) {
+        const dCar = Math.hypot(activeVeh.x - npc.x, activeVeh.z - npc.z);
+        if (dCar < 6.8) {
+          npc.state = 'huir';
+          npc.emotion = 'asustado';
+          npc.targetX = npc.x + (npc.x - activeVeh.x) * 2.5;
+          npc.targetZ = npc.z + (npc.z - activeVeh.z) * 2.5;
+        }
+      }
+
+      // Citizen autonomous daily life routine timer
+      npc.routineTimer -= dt;
+      if (npc.routineTimer <= 0 && npc.state !== 'huir') {
+        npc.routineTimer = 10 + (npc.appearanceSeed % 4) * 3;
+        const goingToWork = Math.hypot(npc.x - npc.workX, npc.z - npc.workZ) > 4;
+        npc.targetX = goingToWork ? npc.workX : npc.homeX;
+        npc.targetZ = goingToWork ? npc.workZ : npc.homeZ;
+        npc.state = 'caminar';
+        npc.emotion = npc.isFamous ? 'feliz' : 'neutro';
+      }
+
+      if (npc.waitTimer > 0 && npc.state !== 'huir') {
         npc.waitTimer -= dt;
         rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 8, dt);
         rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 8, dt);
-        continue;
+      } else {
+        const dx = npc.targetX - npc.x;
+        const dz = npc.targetZ - npc.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1.2) {
+          npc.state = npc.isFamous ? 'reposo' : 'trabajar';
+          npc.waitTimer = 2.0 + (npc.appearanceSeed % 3);
+          npc.emotion = npc.isFamous ? 'feliz' : 'neutro';
+        } else {
+          const spd = npc.state === 'huir' ? 4.4 : npc.speed;
+          npc.heading = Math.atan2(dx, dz);
+          const nx = npc.x + Math.sin(npc.heading) * spd * dt;
+          const nz = npc.z + Math.cos(npc.heading) * spd * dt;
+          const res = resolveCircleVsAABBs(nx, nz, 0.5, this.activeColliders);
+          if (res.collided) {
+            npc.targetX = npc.homeX;
+            npc.targetZ = npc.homeZ;
+          }
+          npc.x = res.x;
+          npc.z = res.z;
+          npc.walkPhase += spd * dt * 2.2;
+          const sw = Math.sin(npc.walkPhase) * 0.55;
+          rig.leftLeg.rotation.x = sw;
+          rig.rightLeg.rotation.x = -sw;
+          rig.leftArm.rotation.x = -sw * 0.6;
+          rig.rightArm.rotation.x = sw * 0.6;
+        }
       }
 
-      const dx = npc.targetX - npc.x;
-      const dz = npc.targetZ - npc.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 1.2) {
-        npc.state = 'caminar';
-        npc.waitTimer = 1.2;
-        const angle = (npc.walkPhase * 1.7 + this.elapsed) % (Math.PI * 2);
-        npc.targetX = THREE.MathUtils.clamp(npc.x + Math.cos(angle) * 18, -105, 105);
-        npc.targetZ = THREE.MathUtils.clamp(npc.z + Math.sin(angle) * 18, -105, this.currentRegion === 'barcelona' ? 32 : 105);
-      } else {
-        const spd = npc.state === 'huir' ? 4.2 : npc.speed;
-        npc.heading = Math.atan2(dx, dz);
-        const nx = npc.x + Math.sin(npc.heading) * spd * dt;
-        const nz = npc.z + Math.cos(npc.heading) * spd * dt;
-        const res = resolveCircleVsAABBs(nx, nz, 0.5, this.activeColliders);
-        if (res.collided) {
-          npc.targetX = -npc.targetX * 0.5;
-          npc.targetZ = -npc.targetZ * 0.5;
+      // Solid vehicle-pedestrian collision (never walk or phase through ANY car!)
+      const vehRes = resolveCircleVsVehicles(npc.x, npc.z, 0.5, vehicleOBBs);
+      if (vehRes.collided) {
+        const safe = resolveCircleVsAABBs(vehRes.x, vehRes.z, 0.5, this.activeColliders);
+        npc.x = safe.x;
+        npc.z = safe.z;
+        if (checkImpacts && vehRes.hitSpeedAbs > 10.5 && activeVeh && vehRes.hitVehicleId === activeVeh.id) {
+          this.damageNpc(npc, 60, 'vehiculo');
+        } else if (npc.state !== 'huir') {
+          // Steer cleanly around parked vehicle
+          npc.targetX += Math.cos(npc.heading) * 3.2;
+          npc.targetZ -= Math.sin(npc.heading) * 3.2;
         }
-        npc.x = res.x;
-        npc.z = res.z;
-        npc.walkPhase += spd * dt * 2.2;
-        const sw = Math.sin(npc.walkPhase) * 0.55;
-        rig.leftLeg.rotation.x = sw;
-        rig.rightLeg.rotation.x = -sw;
-        rig.leftArm.rotation.x = -sw * 0.6;
-        rig.rightArm.rotation.x = sw * 0.6;
       }
+
       rig.root.position.set(npc.x, 0.14, npc.z);
       rig.root.rotation.y = npc.heading;
+      setCharacterEmotion(rig, npc.emotion, (this.elapsed * 0.35 + npc.appearanceSeed * 0.17) % 1);
     }
   }
 
@@ -2682,6 +3398,10 @@ export class MadridEngine {
       if (!state.isPolice) continue;
       const d = Math.hypot(state.x - this.playerX, state.z - this.playerZ);
       if (d < nearestPoliceDist) nearestPoliceDist = d;
+    }
+
+    if (this.activeMissionId === 'm0_atraco_banco' && nearestPoliceDist < 17) {
+      this.heistSpotted = true;
     }
 
     const playerSeen = nearestPoliceDist < 34;
@@ -2726,7 +3446,10 @@ export class MadridEngine {
           if (outcome.isNewRecord) {
             this.bestRaceTimes[race.id] = Number(this.activeActivity.elapsedSec.toFixed(1));
           }
-          if (outcome.won) this.stats.racesWon += 1;
+          if (outcome.won) {
+            this.stats.racesWon += 1;
+            this.happyTimer = 5.0;
+          }
           this.playerMoney += outcome.payout;
           this.audio.playMissionComplete();
           this.notify(
@@ -2751,8 +3474,13 @@ export class MadridEngine {
       if (d < 7.5) {
         this.playerMoney += this.activeActivity.rewardMoney;
         this.stats.taxiJobsCompleted += 1;
+        this.happyTimer = 4.0;
+        this.reputation = applyReputationEvent(this.reputation, {
+          type: 'good_deed',
+          label: 'SERVICIO EJEMPLAR: Pasajero entregado a tiempo en taxi.',
+        });
         this.audio.playMissionComplete();
-        this.notify(`Pasajero entregado (+${this.activeActivity.rewardMoney} €)`);
+        this.notify(`Pasajero entregado (+${this.activeActivity.rewardMoney} € · +Honor)`);
         this.activeActivity = null;
         this.gpsTarget = null;
         this.saveCurrentGame();
@@ -2762,18 +3490,70 @@ export class MadridEngine {
     }
   }
 
+  private completeVaultLootObjective(): void {
+    const def = STORY_MISSIONS.find((m) => m.id === 'm0_atraco_banco');
+    const prog = this.missions['m0_atraco_banco'];
+    if (!def || !prog || prog.status !== 'active' || prog.currentObjectiveIndex !== 0) return;
+
+    const obj = def.objectives[0];
+    prog.completedObjectiveIds.push(obj.id);
+    prog.currentObjectiveIndex = 1;
+    this.playerMoney += 2500;
+    this.playerRig.lootBag.visible = true;
+    this.heistAlarmActive = true;
+    this.wantedLevel = 2;
+    this.wantedCooldown = 26;
+    this.gpsTarget = { x: 72, z: -10, label: 'Coche de huida en Alcalá' };
+
+    // Spawn two active police patrol cars outside Banco Central
+    this.spawnVehicle('policia', 52, -3, Math.PI * 0.5, false);
+    this.spawnVehicle('policia', 90, -3, -Math.PI * 0.5, false);
+
+    this.audio.playCashGrab();
+    this.audio.playBankAlarm();
+
+    this.playCutscene(
+      'ALARMA EN EL BANCO CENTRAL',
+      [
+        {
+          durationSec: 2.3,
+          camFrom: { x: -317, y: 2.1, z: 176.5 },
+          camTo: { x: -319, y: 1.9, z: 174.5 },
+          lookAt: { x: -320, y: 1.6, z: 173 },
+          speaker: 'Diego "El Chino"',
+          subtitle: '¡Botín asegurado (+2.500 €)! ¡Ha saltado la alarma, corre a la puerta verde!',
+          emotion: 'sorpresa',
+        },
+        {
+          durationSec: 2.5,
+          camFrom: { x: 54, y: 4.4, z: 3 },
+          camTo: { x: 69, y: 3.4, z: -2 },
+          lookAt: { x: 72, y: 1.4, z: -11 },
+          speaker: 'Policía Nacional',
+          subtitle: '¡Unidades rodeando Banco Central en Alcalá! El Iberia Sol rojo espera en la salida.',
+          emotion: 'decidido',
+        },
+      ],
+      () => {
+        this.notify('¡+2.500 € en la bolsa! Sal a Alcalá, coge el coche rojo y despista a la policía');
+      },
+    );
+  }
+
   private updateCollectiblesAndMissions(_dt: number): void {
-    for (const c of COLLECTIBLES_MADRID.filter((col) => col.region === this.currentRegion)) {
-      if (this.collectedIds.has(c.id)) continue;
-      if (Math.hypot(this.playerX - c.x, this.playerZ - c.z) < 2.6) {
-        this.collectedIds.add(c.id);
-        const mesh = this.collectibleMeshes.get(c.id);
-        if (mesh) mesh.visible = false;
-        this.playerMoney += c.rewardMoney;
-        this.audio.playPickup();
-        this.notify(`¡${c.title} encontrado! (+${c.rewardMoney} €)`);
-        this.saveCurrentGame();
-        this.onDataChange?.();
+    if (!this.insideInterior) {
+      for (const c of COLLECTIBLES_MADRID.filter((col) => col.region === this.currentRegion)) {
+        if (this.collectedIds.has(c.id)) continue;
+        if (Math.hypot(this.playerX - c.x, this.playerZ - c.z) < 2.6) {
+          this.collectedIds.add(c.id);
+          const mesh = this.collectibleMeshes.get(c.id);
+          if (mesh) mesh.visible = false;
+          this.playerMoney += c.rewardMoney;
+          this.audio.playPickup();
+          this.notify(`¡${c.title} encontrado! (+${c.rewardMoney} €)`);
+          this.saveCurrentGame();
+          this.onDataChange?.();
+        }
       }
     }
 
@@ -2785,6 +3565,20 @@ export class MadridEngine {
     const obj = def.objectives[prog.currentObjectiveIndex];
     if (!obj) return;
     if (obj.region && obj.region !== this.currentRegion) return;
+
+    if (obj.type === 'steal_vault') {
+      if (
+        this.insideInterior?.type === 'banco' &&
+        obj.targetX !== undefined &&
+        obj.targetZ !== undefined &&
+        Math.hypot(this.playerX - obj.targetX, this.playerZ - obj.targetZ) < (obj.radius ?? 3.4)
+      ) {
+        this.completeVaultLootObjective();
+      }
+      return;
+    }
+
+    if (this.insideInterior) return;
 
     let completedNow = false;
     const radius = obj.radius ?? 4.5;
@@ -2806,10 +3600,46 @@ export class MadridEngine {
         prog.status = 'completed';
         this.activeMissionId = null;
         this.gpsTarget = null;
-        this.playerMoney += def.rewardMoney;
         this.stats.missionsCompleted += 1;
-        this.audio.playMissionComplete();
-        this.notify(`Misión completada: ${def.title} (+${def.rewardMoney} €)`);
+        this.happyTimer = 6.0;
+
+        if (def.id === 'm0_atraco_banco') {
+          // Vault already awarded +2.500 €; finish bank heist prologue with reputation consequence + finale cutscene!
+          this.heistAlarmActive = false;
+          this.playerRig.lootBag.visible = false;
+          this.prologueCompleted = true;
+          this.reputation = applyReputationEvent(this.reputation, {
+            type: this.heistSpotted ? 'bank_heist_spotted' : 'bank_heist_clean',
+          });
+          this.gpsTarget = { x: 6, z: 10, label: 'Carmen Vega · Puerta del Sol' };
+          this.audio.playMissionComplete();
+
+          const subtitle = this.heistSpotted
+            ? 'Te vieron cerca de Alcalá, pero el dinero está a salvo. Cambia de ropa si te reconocen.'
+            : 'Golpe limpio sin testigos firmes. Madrid es tuyo, Mateo. Carmen te espera en Sol.';
+          this.playCutscene(
+            'PRÓLOGO COMPLETADO',
+            [
+              {
+                durationSec: 2.8,
+                camFrom: { x: 15, y: 4.0, z: 10 },
+                camTo: { x: 22, y: 2.6, z: 15 },
+                lookAt: { x: 25, y: 1.6, z: 17 },
+                speaker: 'Mateo Reyes',
+                subtitle,
+                emotion: 'feliz',
+              },
+            ],
+            () => {
+              this.notify('Prólogo completado · Habla con Carmen Vega en la Puerta del Sol');
+            },
+          );
+        } else {
+          this.playerMoney += def.rewardMoney;
+          this.reputation = applyReputationEvent(this.reputation, { type: 'good_deed' });
+          this.audio.playMissionComplete();
+          this.notify(`Misión completada: ${def.title} (+${def.rewardMoney} €)`);
+        }
 
         for (const candidate of STORY_MISSIONS) {
           if (candidate.prerequisiteMissionId === def.id && this.missions[candidate.id]?.status === 'locked') {
@@ -2840,6 +3670,7 @@ export class MadridEngine {
   private updateMissionBeacon(dt: number): void {
     let bx: number | null = null;
     let bz: number | null = null;
+    let showInsideBank = false;
     if (this.activeActivity) {
       bx = this.activeActivity.targetX;
       bz = this.activeActivity.targetZ;
@@ -2850,13 +3681,14 @@ export class MadridEngine {
       if (obj && (!obj.region || obj.region === this.currentRegion) && obj.targetX !== undefined && obj.targetZ !== undefined) {
         bx = obj.targetX;
         bz = obj.targetZ;
+        if (obj.type === 'steal_vault') showInsideBank = true;
       }
     } else if (this.gpsTarget) {
       bx = this.gpsTarget.x;
       bz = this.gpsTarget.z;
     }
 
-    if (bx !== null && bz !== null && !this.insideInterior) {
+    if (bx !== null && bz !== null && (!this.insideInterior || showInsideBank)) {
       this.beaconGroup.visible = true;
       this.beaconGroup.position.set(bx, 0, bz);
       this.beaconRing.rotation.z += dt * 1.4;
@@ -2869,7 +3701,7 @@ export class MadridEngine {
 
   private updateThirdPersonCamera(dt: number): void {
     const dist = this.insideInterior
-      ? 4.4
+      ? 4.1
       : this.activeVehicleIdx !== null
       ? this.settings.cameraDistance + 1.8
       : this.settings.cameraDistance;
@@ -2898,9 +3730,9 @@ export class MadridEngine {
       finalZ = this.playerZ + (desiredZ - this.playerZ) * t;
     } else {
       const ic = this.insideInterior.interiorCenter;
-      finalX = THREE.MathUtils.clamp(finalX, ic.x - 7.3, ic.x + 7.3);
+      finalX = THREE.MathUtils.clamp(finalX, ic.x - 7.1, ic.x + 7.1);
       finalY = THREE.MathUtils.clamp(finalY, 1.0, 4.1);
-      finalZ = THREE.MathUtils.clamp(finalZ, ic.z - 7.3, ic.z + 7.3);
+      finalZ = THREE.MathUtils.clamp(finalZ, ic.z - 7.1, ic.z + 7.1);
     }
 
     const k = 1 - Math.exp(-12 * dt);
@@ -2996,6 +3828,16 @@ export class MadridEngine {
     if (this.insideInterior) {
       const ic = this.insideInterior.interiorCenter;
       if (this.playerZ > ic.z + 4.5) return '[E] Salir a la calle';
+      if (this.insideInterior.type === 'banco') {
+        if (Math.hypot(this.playerX - ic.x, this.playerZ - (ic.z - 7)) < 4.2) {
+          return '[E] Recoger bolsa del botín';
+        }
+        const diego = this.npcs.find((n) => n.state.id === 'npc_diego');
+        if (diego && Math.hypot(this.playerX - diego.state.x, this.playerZ - diego.state.z) < 3.4) {
+          return '[E] Hablar con Diego';
+        }
+        return null;
+      }
       return `[E] Usar servicios de ${this.insideInterior.name}`;
     }
 
@@ -3006,7 +3848,7 @@ export class MadridEngine {
     }
 
     for (const { state } of this.npcs) {
-      if (state.role === 'mision' && Math.hypot(this.playerX - state.x, this.playerZ - state.z) < 3.8) {
+      if (state.alive && state.role === 'mision' && Math.hypot(this.playerX - state.x, this.playerZ - state.z) < 3.8) {
         return `[E] Hablar con ${state.name}`;
       }
     }
@@ -3020,6 +3862,13 @@ export class MadridEngine {
     for (const { state } of this.vehicles) {
       if (Math.hypot(this.playerX - state.x, this.playerZ - state.z) < 4.4) {
         return `[E] Subir a ${state.label}`;
+      }
+    }
+
+    for (const { state } of this.npcs) {
+      if (!state.alive || Math.abs(state.x) > 250) continue;
+      if (Math.hypot(this.playerX - state.x, this.playerZ - state.z) < 3.5) {
+        return `[E] Hablar con ${state.name} (${state.occupation})`;
       }
     }
     return null;
@@ -3040,6 +3889,29 @@ export class MadridEngine {
 
     const canStartTaxiJob =
       !!activeVeh && (activeVeh.kind === 'taxi' || activeVeh.kind === 'furgon') && !this.activeActivity;
+
+    let nearbyNpcBubble: HudSnapshot['nearbyNpcBubble'] = null;
+    if (this.phase === 'playing' && this.activeVehicleIdx === null) {
+      let bestDist = 7.5;
+      for (const { state } of this.npcs) {
+        if (!state.alive) continue;
+        const d = Math.hypot(state.x - this.playerX, state.z - this.playerZ);
+        if (d < bestDist && (state.speechBubble || d < 4.8)) {
+          bestDist = d;
+          nearbyNpcBubble = {
+            name: state.name,
+            occupation: state.fameTitle || state.occupation,
+            text: state.speechBubble || state.activityLabel,
+            isFamous: state.isFamous,
+            emotion: state.emotion,
+          };
+        }
+      }
+    }
+
+    const activeCutsceneShot = this.activeCutscene
+      ? this.activeCutscene.shots[this.activeCutscene.shotIdx]
+      : null;
 
     this.onHudUpdate({
       phase: this.phase,
@@ -3070,6 +3942,24 @@ export class MadridEngine {
       playerX: this.playerX,
       playerZ: this.playerZ,
       playerHeading: this.playerHeading,
+      playerEmotion: this.playerEmotion,
+      reputation: {
+        ...this.reputation,
+        killedFamousPeople: [...this.reputation.killedFamousPeople],
+        newsHeadlines: [...this.reputation.newsHeadlines],
+      },
+      cutscene:
+        this.activeCutscene && activeCutsceneShot
+          ? {
+              title: this.activeCutscene.title,
+              speaker: activeCutsceneShot.speaker,
+              subtitle: activeCutsceneShot.subtitle,
+              shotIdx: this.activeCutscene.shotIdx,
+              totalShots: this.activeCutscene.shots.length,
+            }
+          : null,
+      nearbyNpcBubble,
+      heistAlarmActive: this.heistAlarmActive,
       gpsTarget: this.gpsTarget,
       insideInterior: this.insideInterior,
       activeDialogue: this.activeDialogue,

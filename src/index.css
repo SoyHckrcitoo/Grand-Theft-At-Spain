@@ -18,6 +18,9 @@
     font-family: var(--font-sans);
     background-color: #0c0a09;
     color: #f5f5f4;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 
